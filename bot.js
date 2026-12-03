@@ -38,6 +38,13 @@ async function checkRobloxUsername(username) {
   }
 }
 
+async function checkBatch(usernames) {
+  return Promise.all(usernames.map(async (username) => {
+    const result = await checkRobloxUsername(username);
+    return { username, result };
+  }));
+}
+
 client.once("ready", () => {
   console.log(`✅ Bot nyala sebagai ${client.user.tag}`);
 });
@@ -112,7 +119,7 @@ client.on("messageCreate", async (message) => {
   await checking.edit({ content: "", embeds: [embed] });
 });
 
-// Bulk check via file
+// Bulk check via file - 10 paralel
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (message.guild?.id !== ALLOWED_GUILD) return;
@@ -126,26 +133,35 @@ client.on("messageCreate", async (message) => {
   const fetchRes = await axios.get(attachment.url);
   const lines = fetchRes.data.split("\n").map(l => l.trim()).filter(Boolean);
 
-  if (lines.length > 500) {
-    return message.reply("❌ Maksimal 500 username per file.");
+  if (lines.length > 20000) {
+    return message.reply("❌ Maksimal 20.000 username per file.");
   }
 
-  const processing = await message.reply(`🔍 Ngecek **${lines.length}** username... tunggu sebentar.`);
+  const processing = await message.reply(`🔍 Ngecek **${lines.length}** username dengan 10 paralel... tunggu sebentar.`);
 
   const available = [];
   const taken = [];
   const errors = [];
+  const BATCH_SIZE = 10;
 
-  for (const username of lines) {
-    if (username.length < 3 || username.length > 20) {
-      errors.push(username);
-      continue;
+  for (let i = 0; i < lines.length; i += BATCH_SIZE) {
+    const batch = lines.slice(i, i + BATCH_SIZE).filter(u => u.length >= 3 && u.length <= 20);
+    const invalid = lines.slice(i, i + BATCH_SIZE).filter(u => u.length < 3 || u.length > 20);
+    errors.push(...invalid);
+
+    const results = await checkBatch(batch);
+    for (const { username, result } of results) {
+      if (result.code === 0) available.push(username);
+      else if (result.code === 1) taken.push(username);
+      else errors.push(username);
     }
-    const result = await checkRobloxUsername(username);
-    if (result.code === 0) available.push(username);
-    else if (result.code === 1) taken.push(username);
-    else errors.push(username);
-    await new Promise(r => setTimeout(r, 300));
+
+    // update progress tiap 500 username
+    if (i % 500 === 0 && i !== 0) {
+      await processing.edit(`🔍 Progress: **${i}/${lines.length}** username dicek...`);
+    }
+
+    await new Promise(r => setTimeout(r, 100));
   }
 
   const output = [
@@ -165,7 +181,7 @@ client.on("messageCreate", async (message) => {
   const buffer = Buffer.from(output, "utf-8");
   const file = new AttachmentBuilder(buffer, { name: "hasil_cek.txt" });
 
-  await processing.edit({ content: `✅ Selesai! Hasil ada di file di bawah.`, files: [file] });
+  await processing.edit({ content: `✅ Selesai! Tersedia: **${available.length}** | Dipakai: **${taken.length}**`, files: [file] });
 });
 
 client.login(TOKEN);
