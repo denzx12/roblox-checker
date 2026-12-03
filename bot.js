@@ -2,15 +2,22 @@
 // Runtime: Node.js 18+
 // Deps: discord.js v14, axios
 
-const { Client, GatewayIntentBits, EmbedBuilder, AttachmentBuilder } = require("discord.js");
+const {
+  Client,
+  GatewayIntentBits,
+  EmbedBuilder,
+  AttachmentBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+} = require("discord.js");
 const axios = require("axios");
 
 const TOKEN = process.env.TOKEN;
 const PREFIX = "!cek";
 const ALLOWED_GUILD = process.env.ALLOWED_GUILD;
 
-// --- Stop flag per guild ---
-const stopFlags = new Map(); // guildId -> boolean
+const activeJobs = new Map(); // guildId -> { stop: boolean }
 
 const client = new Client({
   intents: [
@@ -31,13 +38,9 @@ async function checkRobloxUsername(username) {
         },
       }
     );
-    const code = response.data.code;
-    return { code, message: response.data.message };
+    return { code: response.data.code, message: response.data.message };
   } catch (err) {
-    if (err.response) {
-      return { code: -1, message: "API error: " + err.response.status };
-    }
-    return { code: -1, message: "Network error" };
+    return { code: -1, message: err.response ? "API error: " + err.response.status : "Network error" };
   }
 }
 
@@ -52,21 +55,6 @@ client.once("ready", () => {
   console.log(`✅ Bot nyala sebagai ${client.user.tag}`);
 });
 
-// --- !stop ---
-client.on("messageCreate", async (message) => {
-  if (message.author.bot) return;
-  if (message.guild?.id !== ALLOWED_GUILD) return;
-  if (message.content.trim() !== "!stop") return;
-
-  const guildId = message.guild.id;
-  if (!stopFlags.get(guildId)) {
-    return message.reply("⚠️ Ga ada proses bulk yang lagi jalan.");
-  }
-
-  stopFlags.set(guildId, true);
-  message.reply("🛑 Stop dikirim — proses akan berhenti setelah batch ini selesai.");
-});
-
 // --- !cek single ---
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
@@ -76,17 +64,18 @@ client.on("messageCreate", async (message) => {
   const args = message.content.slice(PREFIX.length).trim().split(/ +/);
   const username = args[0];
 
-  if (!username) {
-    return message.reply("❓ **Usage:** `!cek <username_roblox>`");
-  }
+  if (!username) return message.reply("❓ **Usage:** `!cek <username_roblox>`");
 
   if (username.length < 3 || username.length > 20) {
-    const embed = new EmbedBuilder()
-      .setColor(0xff0000)
-      .setTitle("❌ INVALID USERNAME")
-      .setDescription(`**\`${username}\`**\nUsername harus 3–20 karakter.`)
-      .setTimestamp();
-    return message.reply({ embeds: [embed] });
+    return message.reply({
+      embeds: [
+        new EmbedBuilder()
+          .setColor(0xff0000)
+          .setTitle("❌ INVALID USERNAME")
+          .setDescription(`**\`${username}\`**\nUsername harus 3–20 karakter.`)
+          .setTimestamp(),
+      ],
+    });
   }
 
   const checking = await message.reply("🔍 Lagi ngecek...");
@@ -137,13 +126,17 @@ client.on("messageCreate", async (message) => {
   await checking.edit({ content: "", embeds: [embed] });
 });
 
-// --- !bulk dengan stop support ---
+// --- !bulk dengan tombol stop ---
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (message.guild?.id !== ALLOWED_GUILD) return;
   if (!message.content.startsWith("!bulk")) return;
 
   const guildId = message.guild.id;
+
+  if (activeJobs.has(guildId)) {
+    return message.reply("⚠️ Masih ada bulk yang jalan. Tekan tombol **Stop** dulu.");
+  }
 
   const attachment = message.attachments.first();
   if (!attachment || !attachment.name.endsWith(".txt")) {
@@ -157,12 +150,21 @@ client.on("messageCreate", async (message) => {
     return message.reply("❌ Maksimal 20.000 username per file.");
   }
 
-  // reset flag sebelum mulai
-  stopFlags.set(guildId, false);
+  const job = { stop: false };
+  activeJobs.set(guildId, job);
 
-  const processing = await message.reply(
-    `🔍 Ngecek **${lines.length}** username dengan 10 paralel... tunggu sebentar.\nKetik \`!stop\` untuk menghentikan.`
+  // tombol stop
+  const stopButton = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`stop_${guildId}`)
+      .setLabel("⏹ Stop")
+      .setStyle(ButtonStyle.Danger)
   );
+
+  const processing = await message.reply({
+    content: `🔍 Ngecek **${lines.length}** username dengan 10 paralel... tunggu sebentar.`,
+    components: [stopButton],
+  });
 
   const available = [];
   const taken = [];
@@ -171,14 +173,14 @@ client.on("messageCreate", async (message) => {
   let stopped = false;
 
   for (let i = 0; i < lines.length; i += BATCH_SIZE) {
-    // cek flag tiap batch
-    if (stopFlags.get(guildId)) {
+    if (job.stop) {
       stopped = true;
       break;
     }
 
-    const batch = lines.slice(i, i + BATCH_SIZE).filter(u => u.length >= 3 && u.length <= 20);
-    const invalid = lines.slice(i, i + BATCH_SIZE).filter(u => u.length < 3 || u.length > 20);
+    const slice = lines.slice(i, i + BATCH_SIZE);
+    const batch = slice.filter(u => u.length >= 3 && u.length <= 20);
+    const invalid = slice.filter(u => u.length < 3 || u.length > 20);
     errors.push(...invalid);
 
     const results = await checkBatch(batch);
@@ -189,16 +191,16 @@ client.on("messageCreate", async (message) => {
     }
 
     if (i % 500 === 0 && i !== 0) {
-      await processing.edit(
-        `🔍 Progress: **${i}/${lines.length}** username dicek...\nKetik \`!stop\` untuk menghentikan.`
-      );
+      await processing.edit({
+        content: `🔍 Progress: **${i}/${lines.length}** username dicek...`,
+        components: [stopButton],
+      });
     }
 
     await new Promise(r => setTimeout(r, 100));
   }
 
-  // cleanup flag
-  stopFlags.delete(guildId);
+  activeJobs.delete(guildId);
 
   const checkedCount = available.length + taken.length + errors.length;
   const output = [
@@ -224,7 +226,34 @@ client.on("messageCreate", async (message) => {
     ? `🛑 Dihentikan di **${checkedCount}/${lines.length}**. Tersedia: **${available.length}** | Dipakai: **${taken.length}**`
     : `✅ Selesai! Tersedia: **${available.length}** | Dipakai: **${taken.length}**`;
 
-  await processing.edit({ content: statusMsg, files: [file] });
+  // hapus tombol stop setelah selesai
+  await processing.edit({
+    content: statusMsg,
+    components: [],
+    files: [file],
+  });
+});
+
+// --- handler tombol stop ---
+client.on("interactionCreate", async (interaction) => {
+  if (!interaction.isButton()) return;
+  if (!interaction.customId.startsWith("stop_")) return;
+
+  const guildId = interaction.guildId;
+  const job = activeJobs.get(guildId);
+
+  if (!job) {
+    return interaction.reply({
+      content: "⚠️ Ga ada proses bulk yang lagi jalan.",
+      ephemeral: true,
+    });
+  }
+
+  job.stop = true;
+  await interaction.reply({
+    content: "🛑 Stop dikirim — nunggu batch ini kelar lalu berhenti.",
+    ephemeral: true, // cuma keliatan sama yang pencet
+  });
 });
 
 client.login(TOKEN);
