@@ -9,6 +9,9 @@ const TOKEN = process.env.TOKEN;
 const PREFIX = "!cek";
 const ALLOWED_GUILD = process.env.ALLOWED_GUILD;
 
+// --- Stop flag per guild ---
+const stopFlags = new Map(); // guildId -> boolean
+
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -49,7 +52,22 @@ client.once("ready", () => {
   console.log(`✅ Bot nyala sebagai ${client.user.tag}`);
 });
 
-// Single check
+// --- !stop ---
+client.on("messageCreate", async (message) => {
+  if (message.author.bot) return;
+  if (message.guild?.id !== ALLOWED_GUILD) return;
+  if (message.content.trim() !== "!stop") return;
+
+  const guildId = message.guild.id;
+  if (!stopFlags.get(guildId)) {
+    return message.reply("⚠️ Ga ada proses bulk yang lagi jalan.");
+  }
+
+  stopFlags.set(guildId, true);
+  message.reply("🛑 Stop dikirim — proses akan berhenti setelah batch ini selesai.");
+});
+
+// --- !cek single ---
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (message.guild?.id !== ALLOWED_GUILD) return;
@@ -119,11 +137,13 @@ client.on("messageCreate", async (message) => {
   await checking.edit({ content: "", embeds: [embed] });
 });
 
-// Bulk check via file - 10 paralel
+// --- !bulk dengan stop support ---
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (message.guild?.id !== ALLOWED_GUILD) return;
   if (!message.content.startsWith("!bulk")) return;
+
+  const guildId = message.guild.id;
 
   const attachment = message.attachments.first();
   if (!attachment || !attachment.name.endsWith(".txt")) {
@@ -137,14 +157,26 @@ client.on("messageCreate", async (message) => {
     return message.reply("❌ Maksimal 20.000 username per file.");
   }
 
-  const processing = await message.reply(`🔍 Ngecek **${lines.length}** username dengan 10 paralel... tunggu sebentar.`);
+  // reset flag sebelum mulai
+  stopFlags.set(guildId, false);
+
+  const processing = await message.reply(
+    `🔍 Ngecek **${lines.length}** username dengan 10 paralel... tunggu sebentar.\nKetik \`!stop\` untuk menghentikan.`
+  );
 
   const available = [];
   const taken = [];
   const errors = [];
   const BATCH_SIZE = 10;
+  let stopped = false;
 
   for (let i = 0; i < lines.length; i += BATCH_SIZE) {
+    // cek flag tiap batch
+    if (stopFlags.get(guildId)) {
+      stopped = true;
+      break;
+    }
+
     const batch = lines.slice(i, i + BATCH_SIZE).filter(u => u.length >= 3 && u.length <= 20);
     const invalid = lines.slice(i, i + BATCH_SIZE).filter(u => u.length < 3 || u.length > 20);
     errors.push(...invalid);
@@ -156,17 +188,24 @@ client.on("messageCreate", async (message) => {
       else errors.push(username);
     }
 
-    // update progress tiap 500 username
     if (i % 500 === 0 && i !== 0) {
-      await processing.edit(`🔍 Progress: **${i}/${lines.length}** username dicek...`);
+      await processing.edit(
+        `🔍 Progress: **${i}/${lines.length}** username dicek...\nKetik \`!stop\` untuk menghentikan.`
+      );
     }
 
     await new Promise(r => setTimeout(r, 100));
   }
 
+  // cleanup flag
+  stopFlags.delete(guildId);
+
+  const checkedCount = available.length + taken.length + errors.length;
   const output = [
-    `=== HASIL CEK USERNAME ROBLOX ===`,
-    `Total: ${lines.length} | Tersedia: ${available.length} | Dipakai: ${taken.length} | Error: ${errors.length}`,
+    stopped
+      ? `=== HASIL CEK USERNAME ROBLOX (DIHENTIKAN di ${checkedCount}/${lines.length}) ===`
+      : `=== HASIL CEK USERNAME ROBLOX ===`,
+    `Total dicek: ${checkedCount} | Tersedia: ${available.length} | Dipakai: ${taken.length} | Error: ${errors.length}`,
     ``,
     `✅ TERSEDIA (${available.length}):`,
     ...available,
@@ -181,7 +220,11 @@ client.on("messageCreate", async (message) => {
   const buffer = Buffer.from(output, "utf-8");
   const file = new AttachmentBuilder(buffer, { name: "hasil_cek.txt" });
 
-  await processing.edit({ content: `✅ Selesai! Tersedia: **${available.length}** | Dipakai: **${taken.length}**`, files: [file] });
+  const statusMsg = stopped
+    ? `🛑 Dihentikan di **${checkedCount}/${lines.length}**. Tersedia: **${available.length}** | Dipakai: **${taken.length}**`
+    : `✅ Selesai! Tersedia: **${available.length}** | Dipakai: **${taken.length}**`;
+
+  await processing.edit({ content: statusMsg, files: [file] });
 });
 
 client.login(TOKEN);
