@@ -1,14 +1,13 @@
 // Bot Discord - Roblox Username Checker
 // Runtime: Node.js 18+
 // Deps: discord.js v14, axios
-// Install: npm install discord.js axios
 
-const { Client, GatewayIntentBits, EmbedBuilder } = require("discord.js");
+const { Client, GatewayIntentBits, EmbedBuilder, AttachmentBuilder } = require("discord.js");
 const axios = require("axios");
 
-const TOKEN = process.env.TOKEN;       // <-- ganti ini
+const TOKEN = process.env.TOKEN;
 const PREFIX = "!cek";
-const ALLOWED_GUILD = process.env.ALLOWED_GUILD; // <-- ganti ini
+const ALLOWED_GUILD = process.env.ALLOWED_GUILD;
 
 const client = new Client({
   intents: [
@@ -39,11 +38,11 @@ async function checkRobloxUsername(username) {
   }
 }
 
-
 client.once("ready", () => {
   console.log(`✅ Bot nyala sebagai ${client.user.tag}`);
 });
 
+// Single check
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (message.guild?.id !== ALLOWED_GUILD) return;
@@ -66,56 +65,42 @@ client.on("messageCreate", async (message) => {
   }
 
   const checking = await message.reply("🔍 Lagi ngecek...");
-
   const result = await checkRobloxUsername(username);
 
   let embed;
-
   switch (result.code) {
     case 0:
       embed = new EmbedBuilder()
         .setColor(0x00ff88)
         .setTitle("✅ VALID USN")
-        .setDescription(
-          `**\`${username}\`**\n✨ **USN TERSEDIA** — belum ada yang pake!`
-        )
+        .setDescription(`**\`${username}\`**\n✨ **USN TERSEDIA** — belum ada yang pake!`)
         .setFooter({ text: "Roblox Username Checker" })
         .setTimestamp();
       break;
-
     case 1:
       embed = new EmbedBuilder()
         .setColor(0xff3333)
         .setTitle("❌ INVALID USERNAME")
-        .setDescription(
-          `**\`${username}\`**\n🔒 **USERNAME TELAH DIGUNAKAN** — coba yang lain.`
-        )
+        .setDescription(`**\`${username}\`**\n🔒 **USERNAME TELAH DIGUNAKAN** — coba yang lain.`)
         .setFooter({ text: "Roblox Username Checker" })
         .setTimestamp();
       break;
-
     case 2:
       embed = new EmbedBuilder()
         .setColor(0xff8800)
         .setTitle("⚠️ INVALID USERNAME")
-        .setDescription(
-          `**\`${username}\`**\nUsername ini difilter sama Roblox.`
-        )
+        .setDescription(`**\`${username}\`**\nUsername ini difilter sama Roblox.`)
         .setFooter({ text: "Roblox Username Checker" })
         .setTimestamp();
       break;
-
     case 3:
       embed = new EmbedBuilder()
         .setColor(0xff0000)
         .setTitle("❌ INVALID USERNAME")
-        .setDescription(
-          `**\`${username}\`**\nFormat salah — cuma boleh huruf, angka, underscore.`
-        )
+        .setDescription(`**\`${username}\`**\nFormat salah — cuma boleh huruf, angka, underscore.`)
         .setFooter({ text: "Roblox Username Checker" })
         .setTimestamp();
       break;
-
     default:
       embed = new EmbedBuilder()
         .setColor(0x888888)
@@ -125,6 +110,62 @@ client.on("messageCreate", async (message) => {
   }
 
   await checking.edit({ content: "", embeds: [embed] });
+});
+
+// Bulk check via file
+client.on("messageCreate", async (message) => {
+  if (message.author.bot) return;
+  if (message.guild?.id !== ALLOWED_GUILD) return;
+  if (!message.content.startsWith("!bulk")) return;
+
+  const attachment = message.attachments.first();
+  if (!attachment || !attachment.name.endsWith(".txt")) {
+    return message.reply("📎 Attach file `.txt` berisi daftar username (satu per baris).");
+  }
+
+  const fetchRes = await axios.get(attachment.url);
+  const lines = fetchRes.data.split("\n").map(l => l.trim()).filter(Boolean);
+
+  if (lines.length > 500) {
+    return message.reply("❌ Maksimal 500 username per file.");
+  }
+
+  const processing = await message.reply(`🔍 Ngecek **${lines.length}** username... tunggu sebentar.`);
+
+  const available = [];
+  const taken = [];
+  const errors = [];
+
+  for (const username of lines) {
+    if (username.length < 3 || username.length > 20) {
+      errors.push(username);
+      continue;
+    }
+    const result = await checkRobloxUsername(username);
+    if (result.code === 0) available.push(username);
+    else if (result.code === 1) taken.push(username);
+    else errors.push(username);
+    await new Promise(r => setTimeout(r, 300));
+  }
+
+  const output = [
+    `=== HASIL CEK USERNAME ROBLOX ===`,
+    `Total: ${lines.length} | Tersedia: ${available.length} | Dipakai: ${taken.length} | Error: ${errors.length}`,
+    ``,
+    `✅ TERSEDIA (${available.length}):`,
+    ...available,
+    ``,
+    `❌ DIPAKAI (${taken.length}):`,
+    ...taken,
+    ``,
+    `⚠️ ERROR/INVALID (${errors.length}):`,
+    ...errors,
+  ].join("\n");
+
+  const buffer = Buffer.from(output, "utf-8");
+  const file = new AttachmentBuilder(buffer, { name: "hasil_cek.txt" });
+
+  await processing.edit({ content: `✅ Selesai! Hasil ada di file di bawah.`, files: [file] });
 });
 
 client.login(TOKEN);
