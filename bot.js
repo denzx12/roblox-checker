@@ -20,20 +20,15 @@ const client = new Client({
 
 async function checkRobloxUsername(username) {
   try {
-    const response = await axios.post(
-      "https://auth.roblox.com/v1/usernames/validate",
-      {
-        username: username,
-        birthday: "1990-01-01T00:00:00.000Z",
-        context: "Signup",
-      },
+    const response = await axios.get(
+      `https://auth.roblox.com/v1/usernames/validate?username=${encodeURIComponent(username)}&birthday=1990-01-01&context=Signup`,
       {
         headers: {
-          "Content-Type": "application/json",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+          "Accept": "application/json",
         },
       }
     );
-
     const code = response.data.code;
     return { code, message: response.data.message };
   } catch (err) {
@@ -43,6 +38,7 @@ async function checkRobloxUsername(username) {
     return { code: -1, message: "Network error" };
   }
 }
+
 
 client.once("ready", () => {
   console.log(`✅ Bot nyala sebagai ${client.user.tag}`);
