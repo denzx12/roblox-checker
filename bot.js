@@ -26,7 +26,18 @@ const client = new Client({
   ],
 });
 
-// --- Roblox check ---
+// ==========================================
+// UTILS
+// ==========================================
+function formatNumber(n) {
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
+  if (n >= 1_000) return (n / 1_000).toFixed(1) + "K";
+  return n.toString();
+}
+
+// ==========================================
+// ROBLOX API
+// ==========================================
 async function checkRobloxUsername(username) {
   try {
     const response = await axios.get(
@@ -44,28 +55,27 @@ async function checkRobloxUsername(username) {
   }
 }
 
-// --- TikTok check ---
-async function checkTikTokUsername(username) {
+async function getRobloxUserId(username) {
   try {
-    const response = await axios.get(
-      `https://www.tiktok.com/@${encodeURIComponent(username)}`,
-      {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
-          "Accept": "text/html",
-        },
-        timeout: 10000,
-        maxRedirects: 5,
-      }
+    const res = await axios.post(
+      "https://users.roblox.com/v1/usernames/users",
+      { usernames: [username], excludeBannedUsers: false },
+      { headers: { "Content-Type": "application/json" } }
     );
-    // 200 = username dipakai
-    return { available: false };
-  } catch (err) {
-    if (err.response?.status === 404) {
-      // 404 = username tersedia
-      return { available: true };
-    }
-    return { available: null, error: err.response?.status || "Network error" };
+    return res.data?.data?.[0]?.id || null;
+  } catch {
+    return null;
+  }
+}
+
+async function getRobloxAvatar(userId) {
+  try {
+    const res = await axios.get(
+      `https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${userId}&size=420x420&format=Png&isCircular=false`
+    );
+    return res.data?.data?.[0]?.imageUrl || null;
+  } catch {
+    return null;
   }
 }
 
@@ -76,6 +86,49 @@ async function checkBatchRoblox(usernames) {
   }));
 }
 
+// ==========================================
+// TIKTOK API
+// ==========================================
+async function checkTikTokUsername(username) {
+  try {
+    const res = await axios.get(
+      `https://www.tiktok.com/api/user/detail/?uniqueId=${encodeURIComponent(username)}&aid=1988&app_language=en&device_platform=web_pc`,
+      {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+          "Referer": "https://www.tiktok.com/",
+          "Accept": "application/json",
+        },
+        timeout: 10000,
+      }
+    );
+
+    const user = res.data?.userInfo?.user;
+    const stats = res.data?.userInfo?.stats;
+
+    if (!user) return { available: true };
+
+    return {
+      available: false,
+      profile: {
+        nickname: user.nickname || username,
+        username: user.uniqueId || username,
+        bio: user.signature || "",
+        avatar: user.avatarMedium || user.avatarThumb || null,
+        verified: user.verified || false,
+        followers: stats?.followerCount ?? 0,
+        following: stats?.followingCount ?? 0,
+        likes: stats?.heartCount ?? 0,
+        videos: stats?.videoCount ?? 0,
+        private: user.privateAccount || false,
+      },
+    };
+  } catch (err) {
+    if (err.response?.status === 404) return { available: true };
+    return { available: null, error: err.response?.status || "Network error" };
+  }
+}
+
 async function checkBatchTikTok(usernames) {
   return Promise.all(usernames.map(async (username) => {
     const result = await checkTikTokUsername(username);
@@ -83,6 +136,9 @@ async function checkBatchTikTok(usernames) {
   }));
 }
 
+// ==========================================
+// BOT READY
+// ==========================================
 client.once("ready", () => {
   console.log(`✅ Bot nyala sebagai ${client.user.tag}`);
 });
@@ -123,14 +179,20 @@ client.on("messageCreate", async (message) => {
         .setFooter({ text: "Roblox Username Checker" })
         .setTimestamp();
       break;
-    case 1:
+
+    case 1: {
+      const userId = await getRobloxUserId(username);
+      const avatarUrl = userId ? await getRobloxAvatar(userId) : null;
       embed = new EmbedBuilder()
         .setColor(0xff3333)
         .setTitle("❌ INVALID USERNAME")
         .setDescription(`**\`${username}\`**\n🔒 **USERNAME TELAH DIGUNAKAN** — coba yang lain.`)
         .setFooter({ text: "Roblox Username Checker" })
         .setTimestamp();
+      if (avatarUrl) embed.setThumbnail(avatarUrl);
       break;
+    }
+
     case 2:
       embed = new EmbedBuilder()
         .setColor(0xff8800)
@@ -139,6 +201,7 @@ client.on("messageCreate", async (message) => {
         .setFooter({ text: "Roblox Username Checker" })
         .setTimestamp();
       break;
+
     case 3:
       embed = new EmbedBuilder()
         .setColor(0xff0000)
@@ -147,6 +210,7 @@ client.on("messageCreate", async (message) => {
         .setFooter({ text: "Roblox Username Checker" })
         .setTimestamp();
       break;
+
     default:
       embed = new EmbedBuilder()
         .setColor(0x888888)
@@ -270,11 +334,22 @@ client.on("messageCreate", async (message) => {
       .setFooter({ text: "TikTok Username Checker" })
       .setTimestamp();
   } else if (result.available === false) {
+    const p = result.profile;
     embed = new EmbedBuilder()
       .setColor(0xff3333)
-      .setTitle("❌ USERNAME DIPAKAI")
-      .setDescription(`**\`@${username}\`**\n🔒 **SUDAH DIGUNAKAN** — coba yang lain.`)
-      .setFooter({ text: "TikTok Username Checker" })
+      .setTitle(`${p.verified ? "✅ " : ""}${p.nickname} ${p.private ? "🔒" : ""}`)
+      .setURL(`https://www.tiktok.com/@${p.username}`)
+      .setDescription(p.bio || "*No bio*")
+      .addFields(
+        { name: "👥 Followers", value: formatNumber(p.followers), inline: true },
+        { name: "➡️ Following", value: formatNumber(p.following), inline: true },
+        { name: "❤️ Total Likes", value: formatNumber(p.likes), inline: true },
+        { name: "🎬 Videos", value: formatNumber(p.videos), inline: true },
+        { name: "🔒 Private", value: p.private ? "Ya" : "Tidak", inline: true },
+        { name: "✔️ Verified", value: p.verified ? "Ya" : "Tidak", inline: true },
+      )
+      .setThumbnail(p.avatar)
+      .setFooter({ text: `@${p.username} • TikTok Username Checker` })
       .setTimestamp();
   } else {
     embed = new EmbedBuilder()
@@ -328,7 +403,7 @@ client.on("messageCreate", async (message) => {
   });
 
   const available = [], taken = [], errors = [];
-  const BATCH_SIZE = 5; // TikTok lebih pelan biar ga ke-rate limit
+  const BATCH_SIZE = 5;
   let stopped = false;
 
   for (let i = 0; i < lines.length; i += BATCH_SIZE) {
@@ -350,7 +425,7 @@ client.on("messageCreate", async (message) => {
       });
     }
 
-    await new Promise(r => setTimeout(r, 500)); // lebih lambat dari Roblox
+    await new Promise(r => setTimeout(r, 500));
   }
 
   activeJobs.delete(jobKey);
@@ -375,7 +450,7 @@ client.on("messageCreate", async (message) => {
 });
 
 // ==========================================
-// BUTTON HANDLER - stop semua job
+// BUTTON HANDLER
 // ==========================================
 client.on("interactionCreate", async (interaction) => {
   if (!interaction.isButton()) return;
