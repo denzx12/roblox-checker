@@ -27,15 +27,6 @@ const client = new Client({
 });
 
 // ==========================================
-// UTILS
-// ==========================================
-function formatNumber(n) {
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
-  if (n >= 1_000) return (n / 1_000).toFixed(1) + "K";
-  return n.toString();
-}
-
-// ==========================================
 // ROBLOX API
 // ==========================================
 async function checkRobloxUsername(username) {
@@ -87,45 +78,48 @@ async function checkBatchRoblox(usernames) {
 }
 
 // ==========================================
-// TIKTOK API
+// TIKTOK API — scrape langsung, no unofficial API
 // ==========================================
 async function checkTikTokUsername(username) {
   try {
     const res = await axios.get(
-      `https://www.tiktok.com/api/user/detail/?uniqueId=${encodeURIComponent(username)}&aid=1988&app_language=en&device_platform=web_pc`,
+      `https://www.tiktok.com/@${encodeURIComponent(username)}`,
       {
         headers: {
           "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
-          "Referer": "https://www.tiktok.com/",
-          "Accept": "application/json",
+          "Accept-Language": "en-US,en;q=0.9",
+          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         },
         timeout: 10000,
+        maxRedirects: 5,
+        validateStatus: (status) => true, // tangkap semua status
       }
     );
 
-    const user = res.data?.userInfo?.user;
-    const stats = res.data?.userInfo?.stats;
+    // 404 = username ga ada = available
+    if (res.status === 404) return { available: true };
 
-    if (!user) return { available: true };
+    // cek body — kalau ada "statusCode":10202 artinya user not found
+    if (typeof res.data === "string") {
+      if (
+        res.data.includes('"statusCode":10202') ||
+        res.data.includes('"statusCode": 10202') ||
+        res.data.includes("Couldn\\'t find this account")
+      ) {
+        return { available: true };
+      }
+      // ada halaman user = taken
+      if (res.data.includes('"uniqueId"') || res.data.includes(`"@${username}"`)) {
+        return { available: false };
+      }
+    }
 
-    return {
-      available: false,
-      profile: {
-        nickname: user.nickname || username,
-        username: user.uniqueId || username,
-        bio: user.signature || "",
-        avatar: user.avatarMedium || user.avatarThumb || null,
-        verified: user.verified || false,
-        followers: stats?.followerCount ?? 0,
-        following: stats?.followingCount ?? 0,
-        likes: stats?.heartCount ?? 0,
-        videos: stats?.videoCount ?? 0,
-        private: user.privateAccount || false,
-      },
-    };
+    // 200 tapi ga ketangkep pattern — anggap taken buat safety
+    if (res.status === 200) return { available: false };
+
+    return { available: null, error: `HTTP ${res.status}` };
   } catch (err) {
-    if (err.response?.status === 404) return { available: true };
-    return { available: null, error: err.response?.status || "Network error" };
+    return { available: null, error: err.message || "Network error" };
   }
 }
 
@@ -334,22 +328,11 @@ client.on("messageCreate", async (message) => {
       .setFooter({ text: "TikTok Username Checker" })
       .setTimestamp();
   } else if (result.available === false) {
-    const p = result.profile;
     embed = new EmbedBuilder()
       .setColor(0xff3333)
-      .setTitle(`${p.verified ? "✅ " : ""}${p.nickname} ${p.private ? "🔒" : ""}`)
-      .setURL(`https://www.tiktok.com/@${p.username}`)
-      .setDescription(p.bio || "*No bio*")
-      .addFields(
-        { name: "👥 Followers", value: formatNumber(p.followers), inline: true },
-        { name: "➡️ Following", value: formatNumber(p.following), inline: true },
-        { name: "❤️ Total Likes", value: formatNumber(p.likes), inline: true },
-        { name: "🎬 Videos", value: formatNumber(p.videos), inline: true },
-        { name: "🔒 Private", value: p.private ? "Ya" : "Tidak", inline: true },
-        { name: "✔️ Verified", value: p.verified ? "Ya" : "Tidak", inline: true },
-      )
-      .setThumbnail(p.avatar)
-      .setFooter({ text: `@${p.username} • TikTok Username Checker` })
+      .setTitle("❌ USERNAME DIPAKAI")
+      .setDescription(`**\`@${username}\`**\n🔒 **SUDAH DIGUNAKAN** — coba yang lain.`)
+      .setFooter({ text: "TikTok Username Checker" })
       .setTimestamp();
   } else {
     embed = new EmbedBuilder()
@@ -403,7 +386,7 @@ client.on("messageCreate", async (message) => {
   });
 
   const available = [], taken = [], errors = [];
-  const BATCH_SIZE = 5;
+  const BATCH_SIZE = 3; // lebih pelan biar ga ke-block
   let stopped = false;
 
   for (let i = 0; i < lines.length; i += BATCH_SIZE) {
@@ -425,7 +408,7 @@ client.on("messageCreate", async (message) => {
       });
     }
 
-    await new Promise(r => setTimeout(r, 500));
+    await new Promise(r => setTimeout(r, 800));
   }
 
   activeJobs.delete(jobKey);
