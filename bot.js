@@ -1,4 +1,4 @@
-// Bot Discord - Roblox + TikTok Username Checker
+// Bot Discord - Roblox + TikTok + Discord Username Checker
 // Runtime: Node.js 18+
 // Deps: discord.js v14, axios
 
@@ -78,7 +78,7 @@ async function checkBatchRoblox(usernames) {
 }
 
 // ==========================================
-// TIKTOK API — scrape langsung, no unofficial API
+// TIKTOK API
 // ==========================================
 async function checkTikTokUsername(username) {
   try {
@@ -92,31 +92,20 @@ async function checkTikTokUsername(username) {
         },
         timeout: 10000,
         maxRedirects: 5,
-        validateStatus: (status) => true, // tangkap semua status
+        validateStatus: () => true,
       }
     );
-
-    // 404 = username ga ada = available
     if (res.status === 404) return { available: true };
-
-    // cek body — kalau ada "statusCode":10202 artinya user not found
     if (typeof res.data === "string") {
       if (
         res.data.includes('"statusCode":10202') ||
         res.data.includes('"statusCode": 10202') ||
         res.data.includes("Couldn\\'t find this account")
-      ) {
-        return { available: true };
-      }
-      // ada halaman user = taken
-      if (res.data.includes('"uniqueId"') || res.data.includes(`"@${username}"`)) {
+      ) return { available: true };
+      if (res.data.includes('"uniqueId"') || res.data.includes(`"@${username}"`))
         return { available: false };
-      }
     }
-
-    // 200 tapi ga ketangkep pattern — anggap taken buat safety
     if (res.status === 200) return { available: false };
-
     return { available: null, error: `HTTP ${res.status}` };
   } catch (err) {
     return { available: null, error: err.message || "Network error" };
@@ -131,6 +120,37 @@ async function checkBatchTikTok(usernames) {
 }
 
 // ==========================================
+// DISCORD API
+// ==========================================
+async function checkDiscordUsername(username) {
+  try {
+    const res = await axios.get(
+      `https://discord.com/api/v10/users/@me`,
+      { headers: { Authorization: `Bot ${TOKEN}` } }
+    );
+    // cari via global name lookup — Discord v2 username system
+    const lookupRes = await axios.get(
+      `https://discord.com/api/v10/applications/@me`,
+      { headers: { Authorization: `Bot ${TOKEN}` } }
+    );
+    // Discord ga punya public global username lookup
+    // fallback: cek via guilds yang bot join
+    const guilds = client.guilds.cache;
+    let found = false;
+    for (const [, guild] of guilds) {
+      const members = guild.members.cache;
+      const match = members.find(
+        m => m.user.username.toLowerCase() === username.toLowerCase()
+      );
+      if (match) { found = true; break; }
+    }
+    return { found };
+  } catch (err) {
+    return { found: null, error: err.message };
+  }
+}
+
+// ==========================================
 // BOT READY
 // ==========================================
 client.once("ready", () => {
@@ -138,7 +158,7 @@ client.once("ready", () => {
 });
 
 // ==========================================
-// ROBLOX - !cek single
+// !cek - Single Roblox
 // ==========================================
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
@@ -150,74 +170,53 @@ client.on("messageCreate", async (message) => {
 
   if (username.length < 3 || username.length > 20) {
     return message.reply({
-      embeds: [
-        new EmbedBuilder()
-          .setColor(0xff0000)
-          .setTitle("❌ INVALID USERNAME")
-          .setDescription(`**\`${username}\`**\nUsername harus 3–20 karakter.`)
-          .setTimestamp(),
-      ],
+      embeds: [new EmbedBuilder()
+        .setColor(0xff0000)
+        .setTitle("❌ INVALID USERNAME")
+        .setDescription(`**\`${username}\`**\nUsername harus 3–20 karakter.`)
+        .setTimestamp()],
     });
   }
 
-  const checking = await message.reply("🔍 Lagi ngecek...");
+  const checking = await message.reply("🔍 Lagi ngecek Roblox...");
   const result = await checkRobloxUsername(username);
 
   let embed;
   switch (result.code) {
     case 0:
-      embed = new EmbedBuilder()
-        .setColor(0x00ff88)
-        .setTitle("✅ VALID USN")
+      embed = new EmbedBuilder().setColor(0x00ff88).setTitle("✅ VALID USN")
         .setDescription(`**\`${username}\`**\n✨ **USN TERSEDIA** — belum ada yang pake!`)
-        .setFooter({ text: "Roblox Username Checker" })
-        .setTimestamp();
+        .setFooter({ text: "Roblox Username Checker" }).setTimestamp();
       break;
-
     case 1: {
       const userId = await getRobloxUserId(username);
       const avatarUrl = userId ? await getRobloxAvatar(userId) : null;
-      embed = new EmbedBuilder()
-        .setColor(0xff3333)
-        .setTitle("❌ INVALID USERNAME")
+      embed = new EmbedBuilder().setColor(0xff3333).setTitle("❌ INVALID USERNAME")
         .setDescription(`**\`${username}\`**\n🔒 **USERNAME TELAH DIGUNAKAN** — coba yang lain.`)
-        .setFooter({ text: "Roblox Username Checker" })
-        .setTimestamp();
+        .setFooter({ text: "Roblox Username Checker" }).setTimestamp();
       if (avatarUrl) embed.setThumbnail(avatarUrl);
       break;
     }
-
     case 2:
-      embed = new EmbedBuilder()
-        .setColor(0xff8800)
-        .setTitle("⚠️ INVALID USERNAME")
+      embed = new EmbedBuilder().setColor(0xff8800).setTitle("⚠️ INVALID USERNAME")
         .setDescription(`**\`${username}\`**\nUsername ini difilter sama Roblox.`)
-        .setFooter({ text: "Roblox Username Checker" })
-        .setTimestamp();
+        .setFooter({ text: "Roblox Username Checker" }).setTimestamp();
       break;
-
     case 3:
-      embed = new EmbedBuilder()
-        .setColor(0xff0000)
-        .setTitle("❌ INVALID USERNAME")
+      embed = new EmbedBuilder().setColor(0xff0000).setTitle("❌ INVALID USERNAME")
         .setDescription(`**\`${username}\`**\nFormat salah — cuma boleh huruf, angka, underscore.`)
-        .setFooter({ text: "Roblox Username Checker" })
-        .setTimestamp();
+        .setFooter({ text: "Roblox Username Checker" }).setTimestamp();
       break;
-
     default:
-      embed = new EmbedBuilder()
-        .setColor(0x888888)
-        .setTitle("⚠️ Error")
-        .setDescription(`Gagal ngecek \`${username}\`.\n\`${result.message}\``)
-        .setTimestamp();
+      embed = new EmbedBuilder().setColor(0x888888).setTitle("⚠️ Error")
+        .setDescription(`Gagal ngecek \`${username}\`.\n\`${result.message}\``).setTimestamp();
   }
 
   await checking.edit({ content: "", embeds: [embed] });
 });
 
 // ==========================================
-// ROBLOX - !bulk
+// !bulk - Bulk Roblox
 // ==========================================
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
@@ -227,14 +226,12 @@ client.on("messageCreate", async (message) => {
   const guildId = message.guild.id;
   const jobKey = `roblox_${guildId}`;
 
-  if (activeJobs.has(jobKey)) {
+  if (activeJobs.has(jobKey))
     return message.reply("⚠️ Masih ada bulk Roblox yang jalan. Tekan tombol **Stop** dulu.");
-  }
 
   const attachment = message.attachments.first();
-  if (!attachment || !attachment.name.endsWith(".txt")) {
+  if (!attachment || !attachment.name.endsWith(".txt"))
     return message.reply("📎 Attach file `.txt` berisi daftar username (satu per baris).");
-  }
 
   const fetchRes = await axios.get(attachment.url);
   const lines = fetchRes.data.split("\n").map(l => l.trim()).filter(Boolean);
@@ -262,35 +259,24 @@ client.on("messageCreate", async (message) => {
 
   for (let i = 0; i < lines.length; i += BATCH_SIZE) {
     if (job.stop) { stopped = true; break; }
-
     const slice = lines.slice(i, i + BATCH_SIZE);
     const batch = slice.filter(u => u.length >= 3 && u.length <= 20);
     errors.push(...slice.filter(u => u.length < 3 || u.length > 20));
-
     const results = await checkBatchRoblox(batch);
     for (const { username, result } of results) {
       if (result.code === 0) available.push(username);
       else if (result.code === 1) taken.push(username);
       else errors.push(username);
     }
-
-    if (i % 500 === 0 && i !== 0) {
-      await processing.edit({
-        content: `🔍 Progress: **${i}/${lines.length}** username dicek...`,
-        components: [stopButton],
-      });
-    }
-
+    if (i % 500 === 0 && i !== 0)
+      await processing.edit({ content: `🔍 Progress: **${i}/${lines.length}** dicek...`, components: [stopButton] });
     await new Promise(r => setTimeout(r, 100));
   }
 
   activeJobs.delete(jobKey);
-
   const checkedCount = available.length + taken.length + errors.length;
   const output = [
-    stopped
-      ? `=== HASIL CEK USERNAME ROBLOX (DIHENTIKAN di ${checkedCount}/${lines.length}) ===`
-      : `=== HASIL CEK USERNAME ROBLOX ===`,
+    stopped ? `=== HASIL CEK USERNAME ROBLOX (DIHENTIKAN di ${checkedCount}/${lines.length}) ===` : `=== HASIL CEK USERNAME ROBLOX ===`,
     `Total dicek: ${checkedCount} | Tersedia: ${available.length} | Dipakai: ${taken.length} | Error: ${errors.length}`,
     ``, `✅ TERSEDIA (${available.length}):`, ...available,
     ``, `❌ DIPAKAI (${taken.length}):`, ...taken,
@@ -298,15 +284,17 @@ client.on("messageCreate", async (message) => {
   ].join("\n");
 
   const file = new AttachmentBuilder(Buffer.from(output, "utf-8"), { name: "hasil_cek_roblox.txt" });
-  const statusMsg = stopped
-    ? `🛑 Dihentikan di **${checkedCount}/${lines.length}**. Tersedia: **${available.length}** | Dipakai: **${taken.length}**`
-    : `✅ Selesai! Tersedia: **${available.length}** | Dipakai: **${taken.length}**`;
-
-  await processing.edit({ content: statusMsg, components: [], files: [file] });
+  await processing.edit({
+    content: stopped
+      ? `🛑 Dihentikan di **${checkedCount}/${lines.length}**. Tersedia: **${available.length}** | Dipakai: **${taken.length}**`
+      : `✅ Selesai! Tersedia: **${available.length}** | Dipakai: **${taken.length}**`,
+    components: [],
+    files: [file],
+  });
 });
 
 // ==========================================
-// TIKTOK - !tcek single
+// !tcek - Single TikTok
 // ==========================================
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
@@ -321,32 +309,23 @@ client.on("messageCreate", async (message) => {
 
   let embed;
   if (result.available === true) {
-    embed = new EmbedBuilder()
-      .setColor(0x00ff88)
-      .setTitle("✅ USERNAME TERSEDIA")
+    embed = new EmbedBuilder().setColor(0x00ff88).setTitle("✅ USERNAME TERSEDIA")
       .setDescription(`**\`@${username}\`**\n✨ **AVAILABLE** — belum ada yang pake di TikTok!`)
-      .setFooter({ text: "TikTok Username Checker" })
-      .setTimestamp();
+      .setFooter({ text: "TikTok Username Checker" }).setTimestamp();
   } else if (result.available === false) {
-    embed = new EmbedBuilder()
-      .setColor(0xff3333)
-      .setTitle("❌ USERNAME DIPAKAI")
+    embed = new EmbedBuilder().setColor(0xff3333).setTitle("❌ USERNAME DIPAKAI")
       .setDescription(`**\`@${username}\`**\n🔒 **SUDAH DIGUNAKAN** — coba yang lain.`)
-      .setFooter({ text: "TikTok Username Checker" })
-      .setTimestamp();
+      .setFooter({ text: "TikTok Username Checker" }).setTimestamp();
   } else {
-    embed = new EmbedBuilder()
-      .setColor(0x888888)
-      .setTitle("⚠️ Error")
-      .setDescription(`Gagal ngecek \`@${username}\`.\n\`${result.error}\``)
-      .setTimestamp();
+    embed = new EmbedBuilder().setColor(0x888888).setTitle("⚠️ Error")
+      .setDescription(`Gagal ngecek \`@${username}\`.\n\`${result.error}\``).setTimestamp();
   }
 
   await checking.edit({ content: "", embeds: [embed] });
 });
 
 // ==========================================
-// TIKTOK - !tbulk
+// !tbulk - Bulk TikTok
 // ==========================================
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
@@ -356,14 +335,12 @@ client.on("messageCreate", async (message) => {
   const guildId = message.guild.id;
   const jobKey = `tiktok_${guildId}`;
 
-  if (activeJobs.has(jobKey)) {
+  if (activeJobs.has(jobKey))
     return message.reply("⚠️ Masih ada bulk TikTok yang jalan. Tekan tombol **Stop** dulu.");
-  }
 
   const attachment = message.attachments.first();
-  if (!attachment || !attachment.name.endsWith(".txt")) {
+  if (!attachment || !attachment.name.endsWith(".txt"))
     return message.reply("📎 Attach file `.txt` berisi daftar username (satu per baris).");
-  }
 
   const fetchRes = await axios.get(attachment.url);
   const lines = fetchRes.data.split("\n").map(l => l.trim()).filter(Boolean);
@@ -386,38 +363,27 @@ client.on("messageCreate", async (message) => {
   });
 
   const available = [], taken = [], errors = [];
-  const BATCH_SIZE = 3; // lebih pelan biar ga ke-block
+  const BATCH_SIZE = 3;
   let stopped = false;
 
   for (let i = 0; i < lines.length; i += BATCH_SIZE) {
     if (job.stop) { stopped = true; break; }
-
     const batch = lines.slice(i, i + BATCH_SIZE);
     const results = await checkBatchTikTok(batch);
-
     for (const { username, result } of results) {
       if (result.available === true) available.push(username);
       else if (result.available === false) taken.push(username);
       else errors.push(username);
     }
-
-    if (i % 100 === 0 && i !== 0) {
-      await processing.edit({
-        content: `🔍 Progress: **${i}/${lines.length}** username TikTok dicek...`,
-        components: [stopButton],
-      });
-    }
-
+    if (i % 100 === 0 && i !== 0)
+      await processing.edit({ content: `🔍 Progress: **${i}/${lines.length}** TikTok dicek...`, components: [stopButton] });
     await new Promise(r => setTimeout(r, 800));
   }
 
   activeJobs.delete(jobKey);
-
   const checkedCount = available.length + taken.length + errors.length;
   const output = [
-    stopped
-      ? `=== HASIL CEK USERNAME TIKTOK (DIHENTIKAN di ${checkedCount}/${lines.length}) ===`
-      : `=== HASIL CEK USERNAME TIKTOK ===`,
+    stopped ? `=== HASIL CEK USERNAME TIKTOK (DIHENTIKAN di ${checkedCount}/${lines.length}) ===` : `=== HASIL CEK USERNAME TIKTOK ===`,
     `Total dicek: ${checkedCount} | Tersedia: ${available.length} | Dipakai: ${taken.length} | Error: ${errors.length}`,
     ``, `✅ TERSEDIA (${available.length}):`, ...available,
     ``, `❌ DIPAKAI (${taken.length}):`, ...taken,
@@ -425,11 +391,59 @@ client.on("messageCreate", async (message) => {
   ].join("\n");
 
   const file = new AttachmentBuilder(Buffer.from(output, "utf-8"), { name: "hasil_cek_tiktok.txt" });
-  const statusMsg = stopped
-    ? `🛑 Dihentikan di **${checkedCount}/${lines.length}**. Tersedia: **${available.length}** | Dipakai: **${taken.length}**`
-    : `✅ Selesai! Tersedia: **${available.length}** | Dipakai: **${taken.length}**`;
+  await processing.edit({
+    content: stopped
+      ? `🛑 Dihentikan di **${checkedCount}/${lines.length}**. Tersedia: **${available.length}** | Dipakai: **${taken.length}**`
+      : `✅ Selesai! Tersedia: **${available.length}** | Dipakai: **${taken.length}**`,
+    components: [],
+    files: [file],
+  });
+});
 
-  await processing.edit({ content: statusMsg, components: [], files: [file] });
+// ==========================================
+// !cekd - Single Discord
+// ==========================================
+client.on("messageCreate", async (message) => {
+  if (message.author.bot) return;
+  if (message.guild?.id !== ALLOWED_GUILD) return;
+  if (!message.content.startsWith("!cekd ")) return;
+
+  const username = message.content.slice(6).trim();
+  if (!username) return message.reply("❓ **Usage:** `!cekd <username_discord>`");
+
+  const checking = await message.reply("🔍 Lagi ngecek Discord...");
+
+  try {
+    const res = await axios.get(
+      `https://discord.com/api/v10/users/@me`,
+      { headers: { Authorization: `Bot ${TOKEN}` } }
+    );
+
+    const guilds = client.guilds.cache;
+    let found = false;
+    for (const [, guild] of guilds) {
+      const members = guild.members.cache;
+      const match = members.find(
+        m => m.user.username.toLowerCase() === username.toLowerCase()
+      );
+      if (match) { found = true; break; }
+    }
+
+    let embed;
+    if (found) {
+      embed = new EmbedBuilder().setColor(0xff3333).setTitle("❌ USERNAME DIGUNAKAN")
+        .setDescription(`**\`${username}\`**\n🔒 **USERNAME TELAH DIGUNAKAN** di Discord.`)
+        .setFooter({ text: "Discord Username Checker" }).setTimestamp();
+    } else {
+      embed = new EmbedBuilder().setColor(0x00ff88).setTitle("✅ USERNAME TERSEDIA")
+        .setDescription(`**\`${username}\`**\n✨ **USERNAME TERSEDIA** di Discord!\n\n⚠️ *Hanya ngecek user yang pernah join server ini.*`)
+        .setFooter({ text: "Discord Username Checker" }).setTimestamp();
+    }
+
+    await checking.edit({ content: "", embeds: [embed] });
+  } catch (err) {
+    await checking.edit(`⚠️ Error: \`${err.message}\``);
+  }
 });
 
 // ==========================================
@@ -447,9 +461,7 @@ client.on("interactionCreate", async (interaction) => {
   if (!jobKey) return;
 
   const job = activeJobs.get(jobKey);
-  if (!job) {
-    return interaction.reply({ content: "⚠️ Ga ada proses yang lagi jalan.", ephemeral: true });
-  }
+  if (!job) return interaction.reply({ content: "⚠️ Ga ada proses yang lagi jalan.", ephemeral: true });
 
   job.stop = true;
   await interaction.reply({ content: "🛑 Stop dikirim — nunggu batch ini kelar lalu berhenti.", ephemeral: true });
