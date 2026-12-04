@@ -1,4 +1,4 @@
-// Bot Discord - Roblox + TikTok + Discord Username Checker
+// Bot Discord - Roblox + TikTok Username Checker
 // Runtime: Node.js 18+
 // Deps: discord.js v14, axios
 
@@ -26,9 +26,6 @@ const client = new Client({
   ],
 });
 
-// ==========================================
-// ROBLOX API
-// ==========================================
 async function checkRobloxUsername(username) {
   try {
     const response = await axios.get(
@@ -54,9 +51,7 @@ async function getRobloxUserId(username) {
       { headers: { "Content-Type": "application/json" } }
     );
     return res.data?.data?.[0]?.id || null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 async function getRobloxAvatar(userId) {
@@ -65,9 +60,7 @@ async function getRobloxAvatar(userId) {
       `https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${userId}&size=420x420&format=Png&isCircular=false`
     );
     return res.data?.data?.[0]?.imageUrl || null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 async function checkBatchRoblox(usernames) {
@@ -77,9 +70,6 @@ async function checkBatchRoblox(usernames) {
   }));
 }
 
-// ==========================================
-// TIKTOK API
-// ==========================================
 async function checkTikTokUsername(username) {
   try {
     const res = await axios.get(
@@ -119,47 +109,11 @@ async function checkBatchTikTok(usernames) {
   }));
 }
 
-// ==========================================
-// DISCORD API
-// ==========================================
-async function checkDiscordUsername(username) {
-  try {
-    const res = await axios.get(
-      `https://discord.com/api/v10/users/@me`,
-      { headers: { Authorization: `Bot ${TOKEN}` } }
-    );
-    // cari via global name lookup — Discord v2 username system
-    const lookupRes = await axios.get(
-      `https://discord.com/api/v10/applications/@me`,
-      { headers: { Authorization: `Bot ${TOKEN}` } }
-    );
-    // Discord ga punya public global username lookup
-    // fallback: cek via guilds yang bot join
-    const guilds = client.guilds.cache;
-    let found = false;
-    for (const [, guild] of guilds) {
-      const members = guild.members.cache;
-      const match = members.find(
-        m => m.user.username.toLowerCase() === username.toLowerCase()
-      );
-      if (match) { found = true; break; }
-    }
-    return { found };
-  } catch (err) {
-    return { found: null, error: err.message };
-  }
-}
-
-// ==========================================
-// BOT READY
-// ==========================================
 client.once("ready", () => {
   console.log(`✅ Bot nyala sebagai ${client.user.tag}`);
 });
 
-// ==========================================
 // !cek - Single Roblox
-// ==========================================
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (message.guild?.id !== ALLOWED_GUILD) return;
@@ -215,9 +169,7 @@ client.on("messageCreate", async (message) => {
   await checking.edit({ content: "", embeds: [embed] });
 });
 
-// ==========================================
 // !bulk - Bulk Roblox
-// ==========================================
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (message.guild?.id !== ALLOWED_GUILD) return;
@@ -293,9 +245,7 @@ client.on("messageCreate", async (message) => {
   });
 });
 
-// ==========================================
 // !tcek - Single TikTok
-// ==========================================
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (message.guild?.id !== ALLOWED_GUILD) return;
@@ -324,9 +274,7 @@ client.on("messageCreate", async (message) => {
   await checking.edit({ content: "", embeds: [embed] });
 });
 
-// ==========================================
 // !tbulk - Bulk TikTok
-// ==========================================
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (message.guild?.id !== ALLOWED_GUILD) return;
@@ -400,55 +348,7 @@ client.on("messageCreate", async (message) => {
   });
 });
 
-// ==========================================
-// !cekd - Single Discord
-// ==========================================
-client.on("messageCreate", async (message) => {
-  if (message.author.bot) return;
-  if (message.guild?.id !== ALLOWED_GUILD) return;
-  if (!message.content.startsWith("!cekd ")) return;
-
-  const username = message.content.slice(6).trim();
-  if (!username) return message.reply("❓ **Usage:** `!cekd <username_discord>`");
-
-  const checking = await message.reply("🔍 Lagi ngecek Discord...");
-
-  try {
-    const res = await axios.get(
-      `https://discord.com/api/v10/users/@me`,
-      { headers: { Authorization: `Bot ${TOKEN}` } }
-    );
-
-    const guilds = client.guilds.cache;
-    let found = false;
-    for (const [, guild] of guilds) {
-      const members = guild.members.cache;
-      const match = members.find(
-        m => m.user.username.toLowerCase() === username.toLowerCase()
-      );
-      if (match) { found = true; break; }
-    }
-
-    let embed;
-    if (found) {
-      embed = new EmbedBuilder().setColor(0xff3333).setTitle("❌ USERNAME DIGUNAKAN")
-        .setDescription(`**\`${username}\`**\n🔒 **USERNAME TELAH DIGUNAKAN** di Discord.`)
-        .setFooter({ text: "Discord Username Checker" }).setTimestamp();
-    } else {
-      embed = new EmbedBuilder().setColor(0x00ff88).setTitle("✅ USERNAME TERSEDIA")
-        .setDescription(`**\`${username}\`**\n✨ **USERNAME TERSEDIA** di Discord!\n\n⚠️ *Hanya ngecek user yang pernah join server ini.*`)
-        .setFooter({ text: "Discord Username Checker" }).setTimestamp();
-    }
-
-    await checking.edit({ content: "", embeds: [embed] });
-  } catch (err) {
-    await checking.edit(`⚠️ Error: \`${err.message}\``);
-  }
-});
-
-// ==========================================
 // BUTTON HANDLER
-// ==========================================
 client.on("interactionCreate", async (interaction) => {
   if (!interaction.isButton()) return;
 
