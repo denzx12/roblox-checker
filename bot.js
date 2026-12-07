@@ -22,11 +22,10 @@ const client = new Client({
 
 function formatNumber(num) {
   if (typeof num !== "number") return "N/A";
-
-  return num.toLocaleString("en-US");
+  return String(num);
 }
 
-// ================= ROBLOX API =================
+// ================= GET COUNT =================
 
 async function getCount(url) {
   try {
@@ -39,12 +38,12 @@ async function getCount(url) {
     return typeof count === "number" ? count : null;
 
   } catch (error) {
-    console.error("Count API error:", error.message);
+    console.error("Count API Error:", error.message);
     return null;
   }
 }
 
-// ================= CHECK USERNAME =================
+// ================= ROBLOX CHECKER =================
 
 async function checkRoblox(username) {
 
@@ -105,7 +104,7 @@ async function checkRoblox(username) {
       avatarResponse.data.data?.[0]?.imageUrl || null;
 
   } catch (error) {
-    console.error("Avatar error:", error.message);
+    console.error("Avatar Error:", error.message);
   }
 
   return {
@@ -182,16 +181,13 @@ client.on("messageCreate", async (message) => {
 
     // ================= ACCOUNT DATE =================
 
-    const accountDate = new Date(user.created);
-
-    const formattedDate = accountDate.toLocaleDateString(
-      "id-ID",
-      {
-        day: "numeric",
-        month: "long",
-        year: "numeric"
-      }
-    );
+    const formattedDate = new Date(
+      user.created
+    ).toLocaleDateString("id-ID", {
+      day: "numeric",
+      month: "long",
+      year: "numeric"
+    });
 
     // ================= EMBED =================
 
