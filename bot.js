@@ -1,6 +1,3 @@
-// Bot Discord - Roblox + TikTok Username Checker
-// Runtime: Node.js 18+
-// Deps: discord.js v14, axios
 
 const {
   Client,
@@ -11,6 +8,7 @@ const {
   ButtonBuilder,
   ButtonStyle,
 } = require("discord.js");
+
 const axios = require("axios");
 
 const TOKEN = process.env.TOKEN;
@@ -26,20 +24,35 @@ const client = new Client({
   ],
 });
 
+// ==============================
+// ROBLOX API
+// ==============================
+
 async function checkRobloxUsername(username) {
   try {
-    const response = await axios.get(
-      `https://auth.roblox.com/v1/usernames/validate?username=${encodeURIComponent(username)}&birthday=1990-01-01&context=Signup`,
+    const res = await axios.get(
+      "https://auth.roblox.com/v1/usernames/validate",
       {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
-          "Accept": "application/json",
+        params: {
+          username,
+          birthday: "1990-01-01",
+          context: "Signup",
         },
+        timeout: 10000,
       }
     );
-    return { code: response.data.code, message: response.data.message };
+
+    return {
+      code: res.data.code,
+      message: res.data.message,
+    };
   } catch (err) {
-    return { code: -1, message: err.response ? "API error: " + err.response.status : "Network error" };
+    return {
+      code: -1,
+      message: err.response
+        ? `API error: ${err.response.status}`
+        : "Network error",
+    };
   }
 }
 
@@ -47,129 +60,261 @@ async function getRobloxUserId(username) {
   try {
     const res = await axios.post(
       "https://users.roblox.com/v1/usernames/users",
-      { usernames: [username], excludeBannedUsers: false },
-      { headers: { "Content-Type": "application/json" } }
+      {
+        usernames: [username],
+        excludeBannedUsers: false,
+      },
+      { timeout: 10000 }
     );
+
     return res.data?.data?.[0]?.id || null;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
+}
+
+async function getRobloxProfile(userId) {
+  try {
+    const res = await axios.get(
+      `https://users.roblox.com/v1/users/${userId}`,
+      { timeout: 10000 }
+    );
+
+    return res.data;
+  } catch {
+    return null;
+  }
 }
 
 async function getRobloxAvatar(userId) {
   try {
     const res = await axios.get(
-      `https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${userId}&size=420x420&format=Png&isCircular=false`
-    );
-    return res.data?.data?.[0]?.imageUrl || null;
-  } catch { return null; }
-}
-
-async function checkBatchRoblox(usernames) {
-  return Promise.all(usernames.map(async (username) => {
-    const result = await checkRobloxUsername(username);
-    return { username, result };
-  }));
-}
-
-async function checkTikTokUsername(username) {
-  try {
-    const res = await axios.get(
-      `https://www.tiktok.com/@${encodeURIComponent(username)}`,
+      "https://thumbnails.roblox.com/v1/users/avatar-headshot",
       {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
-          "Accept-Language": "en-US,en;q=0.9",
-          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        params: {
+          userIds: userId,
+          size: "420x420",
+          format: "Png",
+          isCircular: false,
         },
         timeout: 10000,
-        maxRedirects: 5,
-        validateStatus: () => true,
       }
     );
-    if (res.status === 404) return { available: true };
-    if (typeof res.data === "string") {
-      if (
-        res.data.includes('"statusCode":10202') ||
-        res.data.includes('"statusCode": 10202') ||
-        res.data.includes("Couldn\\'t find this account")
-      ) return { available: true };
-      if (res.data.includes('"uniqueId"') || res.data.includes(`"@${username}"`))
-        return { available: false };
-    }
-    if (res.status === 200) return { available: false };
-    return { available: null, error: `HTTP ${res.status}` };
-  } catch (err) {
-    return { available: null, error: err.message || "Network error" };
+
+    return res.data?.data?.[0]?.imageUrl || null;
+  } catch {
+    return null;
   }
 }
 
-async function checkBatchTikTok(usernames) {
-  return Promise.all(usernames.map(async (username) => {
-    const result = await checkTikTokUsername(username);
-    return { username, result };
-  }));
+async function getRobloxCount(userId, type) {
+  try {
+    const res = await axios.get(
+      `https://friends.roblox.com/v1/users/${userId}/${type}/count`,
+      { timeout: 10000 }
+    );
+
+    return res.data?.count ?? "Tidak tersedia";
+  } catch {
+    return "Tidak tersedia";
+  }
 }
+
+async function getRobloxStats(userId) {
+  const [followers, following, friends, profile, avatar] =
+    await Promise.all([
+      getRobloxCount(userId, "followers"),
+      getRobloxCount(userId, "followings"),
+      getRobloxCount(userId, "friends"),
+      getRobloxProfile(userId),
+      getRobloxAvatar(userId),
+    ]);
+
+  return {
+    followers,
+    following,
+    friends,
+    profile,
+    avatar,
+  };
+}
+
+// ==============================
+// PROFILE EMBED
+// ==============================
+
+async function createRobloxEmbed(username) {
+  const result = await checkRobloxUsername(username);
+
+  if (result.code === 0) {
+    return new EmbedBuilder()
+      .setColor(0x00ff88)
+      .setTitle("AVAILABLE")
+      .setDescription(
+        `✨ **${username}**\nUsername belum digunakan dan tersedia menurut Roblox.`
+      )
+      .setFooter({ text: "ROBLOX PROFILE CHECKER" })
+      .setTimestamp();
+  }
+
+  if (result.code === 1) {
+    const userId = await getRobloxUserId(username);
+
+    if (!userId) {
+      return new EmbedBuilder()
+        .setColor(0xff3333)
+        .setTitle("USERNAME TAKEN")
+        .setDescription(
+          `Username **${username}** sudah digunakan, tetapi data profil gagal dimuat.`
+        )
+        .setTimestamp();
+    }
+
+    const stats = await getRobloxStats(userId);
+
+    const profile = stats.profile;
+    const created = profile?.created
+      ? new Date(profile.created).toLocaleDateString("id-ID", {
+          day: "numeric",
+          month: "long",
+          year: "numeric",
+        })
+      : "Tidak tersedia";
+
+    const embed = new EmbedBuilder()
+      .setColor(0x5865f2)
+      .setAuthor({
+        name: "ROBLOX PROFILE CHECKER",
+      })
+      .setTitle(profile?.displayName || username)
+      .setDescription(
+        `🔒 **USERNAME TAKEN**\n` +
+        `Username: **${profile?.name || username}**\n` +
+        `User ID: \`${userId}\`\n` +
+        `Account Created: **${created}**`
+      )
+      .addFields(
+        {
+          name: "👥 Followers",
+          value: `**${stats.followers}**`,
+          inline: true,
+        },
+        {
+          name: "➡️ Following",
+          value: `**${stats.following}**`,
+          inline: true,
+        },
+        {
+          name: "🤝 Friends",
+          value: `**${stats.friends}**`,
+          inline: true,
+        }
+      )
+      .setURL(
+        `https://www.roblox.com/users/${userId}/profile`
+      )
+      .setFooter({
+        text: `Roblox User ID: ${userId}`,
+      })
+      .setTimestamp();
+
+    if (stats.avatar) {
+      embed.setThumbnail(stats.avatar);
+    }
+
+    return embed;
+  }
+
+  const errors = {
+    2: "Username ini difilter oleh Roblox.",
+    3: "Format username tidak valid.",
+  };
+
+  return new EmbedBuilder()
+    .setColor(0xff8800)
+    .setTitle("⚠️ INVALID USERNAME")
+    .setDescription(
+      `**${username}**\n${errors[result.code] || result.message || "Tidak dapat mengecek username."}`
+    )
+    .setFooter({ text: "ROBLOX PROFILE CHECKER" })
+    .setTimestamp();
+}
+
+// ==============================
+// BULK CHECK
+// ==============================
+
+async function checkBatchRoblox(usernames) {
+  return Promise.all(
+    usernames.map(async (username) => ({
+      username,
+      result: await checkRobloxUsername(username),
+    }))
+  );
+}
+
+// ==============================
+// READY
+// ==============================
 
 client.once("ready", () => {
   console.log(`✅ Bot nyala sebagai ${client.user.tag}`);
 });
 
-// !cek - Single Roblox
+// ==============================
+// !CEK
+// ==============================
+
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (message.guild?.id !== ALLOWED_GUILD) return;
-  if (!message.content.startsWith("!cek ")) return;
+  if (!message.content.startsWith("!cek")) return;
 
-  const username = message.content.slice(5).trim();
-  if (!username) return message.reply("❓ **Usage:** `!cek <username_roblox>`");
+  const username = message.content.slice(4).trim();
 
-  if (username.length < 3 || username.length > 20) {
+  if (!username) {
+    return message.reply(
+      "❓ Gunakan: `!cek <username_roblox>`"
+    );
+  }
+
+  if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) {
     return message.reply({
-      embeds: [new EmbedBuilder()
-        .setColor(0xff0000)
-        .setTitle("❌ INVALID USERNAME")
-        .setDescription(`**\`${username}\`**\nUsername harus 3–20 karakter.`)
-        .setTimestamp()],
+      embeds: [
+        new EmbedBuilder()
+          .setColor(0xff0000)
+          .setTitle("INVALID USERNAME")
+          .setDescription(
+            "Username harus 3–20 karakter dan hanya boleh berisi huruf, angka, serta underscore."
+          ),
+      ],
     });
   }
 
-  const checking = await message.reply("🔍 Lagi ngecek Roblox...");
-  const result = await checkRobloxUsername(username);
+  const checking = await message.reply(
+    "🔍 Sedang mengambil informasi Roblox..."
+  );
 
-  let embed;
-  switch (result.code) {
-    case 0:
-      embed = new EmbedBuilder().setColor(0x00ff88).setTitle("✅ VALID USN")
-        .setDescription(`**\`${username}\`**\n✨ **USN TERSEDIA** — belum ada yang pake!`)
-        .setFooter({ text: "Roblox Username Checker" }).setTimestamp();
-      break;
-    case 1: {
-      const userId = await getRobloxUserId(username);
-      const avatarUrl = userId ? await getRobloxAvatar(userId) : null;
-      embed = new EmbedBuilder().setColor(0xff3333).setTitle("❌ INVALID USERNAME")
-        .setDescription(`**\`${username}\`**\n🔒 **USERNAME TELAH DIGUNAKAN** — coba yang lain.`)
-        .setFooter({ text: "Roblox Username Checker" }).setTimestamp();
-      if (avatarUrl) embed.setThumbnail(avatarUrl);
-      break;
-    }
-    case 2:
-      embed = new EmbedBuilder().setColor(0xff8800).setTitle("⚠️ INVALID USERNAME")
-        .setDescription(`**\`${username}\`**\nUsername ini difilter sama Roblox.`)
-        .setFooter({ text: "Roblox Username Checker" }).setTimestamp();
-      break;
-    case 3:
-      embed = new EmbedBuilder().setColor(0xff0000).setTitle("❌ INVALID USERNAME")
-        .setDescription(`**\`${username}\`**\nFormat salah — cuma boleh huruf, angka, underscore.`)
-        .setFooter({ text: "Roblox Username Checker" }).setTimestamp();
-      break;
-    default:
-      embed = new EmbedBuilder().setColor(0x888888).setTitle("⚠️ Error")
-        .setDescription(`Gagal ngecek \`${username}\`.\n\`${result.message}\``).setTimestamp();
+  try {
+    const embed = await createRobloxEmbed(username);
+
+    await checking.edit({
+      content: "",
+      embeds: [embed],
+    });
+  } catch (err) {
+    console.error(err);
+
+    await checking.edit({
+      content: "⚠️ Gagal mengambil informasi Roblox. Coba lagi nanti.",
+    });
   }
-
-  await checking.edit({ content: "", embeds: [embed] });
 });
 
-// !bulk - Bulk Roblox
+// ==============================
+// !BULK
+// ==============================
+
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (message.guild?.id !== ALLOWED_GUILD) return;
@@ -178,17 +323,44 @@ client.on("messageCreate", async (message) => {
   const guildId = message.guild.id;
   const jobKey = `roblox_${guildId}`;
 
-  if (activeJobs.has(jobKey))
-    return message.reply("⚠️ Masih ada bulk Roblox yang jalan. Tekan tombol **Stop** dulu.");
+  if (activeJobs.has(jobKey)) {
+    return message.reply(
+      "⚠️ Masih ada bulk Roblox yang berjalan. Tekan Stop dulu."
+    );
+  }
 
   const attachment = message.attachments.first();
-  if (!attachment || !attachment.name.endsWith(".txt"))
-    return message.reply("📎 Attach file `.txt` berisi daftar username (satu per baris).");
 
-  const fetchRes = await axios.get(attachment.url);
-  const lines = fetchRes.data.split("\n").map(l => l.trim()).filter(Boolean);
+  if (
+    !attachment ||
+    !attachment.name.toLowerCase().endsWith(".txt")
+  ) {
+    return message.reply(
+      "📎 Lampirkan file `.txt` berisi username, satu per baris."
+    );
+  }
 
-  if (lines.length > 20000) return message.reply("❌ Maksimal 20.000 username per file.");
+  let lines;
+
+  try {
+    const res = await axios.get(attachment.url, {
+      timeout: 15000,
+      responseType: "text",
+    });
+
+    lines = res.data
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  } catch {
+    return message.reply("❌ Gagal membaca file TXT.");
+  }
+
+  if (lines.length > 20000) {
+    return message.reply(
+      "❌ Maksimal 20.000 username per file."
+    );
+  }
 
   const job = { stop: false };
   activeJobs.set(jobKey, job);
@@ -196,175 +368,148 @@ client.on("messageCreate", async (message) => {
   const stopButton = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId(`stop_roblox_${guildId}`)
-      .setLabel("⏹ Stop")
+      .setLabel("Stop")
+      .setEmoji("⏹️")
       .setStyle(ButtonStyle.Danger)
   );
 
   const processing = await message.reply({
-    content: `🔍 Ngecek **${lines.length}** username Roblox... tunggu sebentar.`,
+    content: `🔍 Memeriksa **${lines.length}** username Roblox...`,
     components: [stopButton],
   });
 
-  const available = [], taken = [], errors = [];
-  const BATCH_SIZE = 10;
+  const available = [];
+  const taken = [];
+  const errors = [];
+
+  const BATCH_SIZE = 5;
   let stopped = false;
 
-  for (let i = 0; i < lines.length; i += BATCH_SIZE) {
-    if (job.stop) { stopped = true; break; }
-    const slice = lines.slice(i, i + BATCH_SIZE);
-    const batch = slice.filter(u => u.length >= 3 && u.length <= 20);
-    errors.push(...slice.filter(u => u.length < 3 || u.length > 20));
-    const results = await checkBatchRoblox(batch);
-    for (const { username, result } of results) {
-      if (result.code === 0) available.push(username);
-      else if (result.code === 1) taken.push(username);
-      else errors.push(username);
+  try {
+    for (let i = 0; i < lines.length; i += BATCH_SIZE) {
+      if (job.stop) {
+        stopped = true;
+        break;
+      }
+
+      const slice = lines.slice(i, i + BATCH_SIZE);
+
+      const valid = slice.filter((u) =>
+        /^[a-zA-Z0-9_]{3,20}$/.test(u)
+      );
+
+      errors.push(
+        ...slice.filter(
+          (u) => !/^[a-zA-Z0-9_]{3,20}$/.test(u)
+        )
+      );
+
+      const results = await checkBatchRoblox(valid);
+
+      for (const { username, result } of results) {
+        if (result.code === 0) {
+          available.push(username);
+        } else if (result.code === 1) {
+          taken.push(username);
+        } else {
+          errors.push(username);
+        }
+      }
+
+      const checked = available.length + taken.length + errors.length;
+
+      if (checked % 100 === 0 || i + BATCH_SIZE >= lines.length) {
+        await processing.edit({
+          content: `🔍 Progress: **${Math.min(i + BATCH_SIZE, lines.length)}/${lines.length}** username diperiksa...`,
+          components: [stopButton],
+        });
+      }
+
+      await new Promise((resolve) =>
+        setTimeout(resolve, 300)
+      );
     }
-    if (i % 500 === 0 && i !== 0)
-      await processing.edit({ content: `🔍 Progress: **${i}/${lines.length}** dicek...`, components: [stopButton] });
-    await new Promise(r => setTimeout(r, 100));
+
+    const checkedCount =
+      available.length + taken.length + errors.length;
+
+    const output = [
+      "=== ROBLOX USERNAME CHECKER ===",
+      `Total: ${checkedCount}`,
+      `Available: ${available.length}`,
+      `Taken: ${taken.length}`,
+      `Error: ${errors.length}`,
+      "",
+      `AVAILABLE (${available.length}):`,
+      ...available,
+      "",
+      `TAKEN (${taken.length}):`,
+      ...taken,
+      "",
+      `ERROR (${errors.length}):`,
+      ...errors,
+    ].join("\n");
+
+    const file = new AttachmentBuilder(
+      Buffer.from(output, "utf-8"),
+      { name: "hasil_roblox.txt" }
+    );
+
+    await processing.edit({
+      content: stopped
+        ? `🛑 Bulk dihentikan. Diperiksa: **${checkedCount}/${lines.length}** | Available: **${available.length}**`
+        : `✅ Selesai! Available: **${available.length}** | Taken: **${taken.length}** | Error: **${errors.length}**`,
+      components: [],
+      files: [file],
+    });
+  } catch (err) {
+    console.error(err);
+
+    await processing.edit({
+      content: "⚠️ Bulk checker mengalami error.",
+      components: [],
+    });
+  } finally {
+    activeJobs.delete(jobKey);
   }
-
-  activeJobs.delete(jobKey);
-  const checkedCount = available.length + taken.length + errors.length;
-  const output = [
-    stopped ? `=== HASIL CEK USERNAME ROBLOX (DIHENTIKAN di ${checkedCount}/${lines.length}) ===` : `=== HASIL CEK USERNAME ROBLOX ===`,
-    `Total dicek: ${checkedCount} | Tersedia: ${available.length} | Dipakai: ${taken.length} | Error: ${errors.length}`,
-    ``, `✅ TERSEDIA (${available.length}):`, ...available,
-    ``, `❌ DIPAKAI (${taken.length}):`, ...taken,
-    ``, `⚠️ ERROR/INVALID (${errors.length}):`, ...errors,
-  ].join("\n");
-
-  const file = new AttachmentBuilder(Buffer.from(output, "utf-8"), { name: "hasil_cek_roblox.txt" });
-  await processing.edit({
-    content: stopped
-      ? `🛑 Dihentikan di **${checkedCount}/${lines.length}**. Tersedia: **${available.length}** | Dipakai: **${taken.length}**`
-      : `✅ Selesai! Tersedia: **${available.length}** | Dipakai: **${taken.length}**`,
-    components: [],
-    files: [file],
-  });
 });
 
-// !tcek - Single TikTok
-client.on("messageCreate", async (message) => {
-  if (message.author.bot) return;
-  if (message.guild?.id !== ALLOWED_GUILD) return;
-  if (!message.content.startsWith("!tcek ")) return;
+// ==============================
+// STOP BUTTON
+// ==============================
 
-  const username = message.content.slice(6).trim();
-  if (!username) return message.reply("❓ **Usage:** `!tcek <username_tiktok>`");
-
-  const checking = await message.reply("🔍 Lagi ngecek TikTok...");
-  const result = await checkTikTokUsername(username);
-
-  let embed;
-  if (result.available === true) {
-    embed = new EmbedBuilder().setColor(0x00ff88).setTitle("✅ USERNAME TERSEDIA")
-      .setDescription(`**\`@${username}\`**\n✨ **AVAILABLE** — belum ada yang pake di TikTok!`)
-      .setFooter({ text: "TikTok Username Checker" }).setTimestamp();
-  } else if (result.available === false) {
-    embed = new EmbedBuilder().setColor(0xff3333).setTitle("❌ USERNAME DIPAKAI")
-      .setDescription(`**\`@${username}\`**\n🔒 **SUDAH DIGUNAKAN** — coba yang lain.`)
-      .setFooter({ text: "TikTok Username Checker" }).setTimestamp();
-  } else {
-    embed = new EmbedBuilder().setColor(0x888888).setTitle("⚠️ Error")
-      .setDescription(`Gagal ngecek \`@${username}\`.\n\`${result.error}\``).setTimestamp();
-  }
-
-  await checking.edit({ content: "", embeds: [embed] });
-});
-
-// !tbulk - Bulk TikTok
-client.on("messageCreate", async (message) => {
-  if (message.author.bot) return;
-  if (message.guild?.id !== ALLOWED_GUILD) return;
-  if (!message.content.startsWith("!tbulk")) return;
-
-  const guildId = message.guild.id;
-  const jobKey = `tiktok_${guildId}`;
-
-  if (activeJobs.has(jobKey))
-    return message.reply("⚠️ Masih ada bulk TikTok yang jalan. Tekan tombol **Stop** dulu.");
-
-  const attachment = message.attachments.first();
-  if (!attachment || !attachment.name.endsWith(".txt"))
-    return message.reply("📎 Attach file `.txt` berisi daftar username (satu per baris).");
-
-  const fetchRes = await axios.get(attachment.url);
-  const lines = fetchRes.data.split("\n").map(l => l.trim()).filter(Boolean);
-
-  if (lines.length > 5000) return message.reply("❌ Maksimal 5.000 username per file untuk TikTok.");
-
-  const job = { stop: false };
-  activeJobs.set(jobKey, job);
-
-  const stopButton = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`stop_tiktok_${guildId}`)
-      .setLabel("⏹ Stop")
-      .setStyle(ButtonStyle.Danger)
-  );
-
-  const processing = await message.reply({
-    content: `🔍 Ngecek **${lines.length}** username TikTok... tunggu sebentar.`,
-    components: [stopButton],
-  });
-
-  const available = [], taken = [], errors = [];
-  const BATCH_SIZE = 3;
-  let stopped = false;
-
-  for (let i = 0; i < lines.length; i += BATCH_SIZE) {
-    if (job.stop) { stopped = true; break; }
-    const batch = lines.slice(i, i + BATCH_SIZE);
-    const results = await checkBatchTikTok(batch);
-    for (const { username, result } of results) {
-      if (result.available === true) available.push(username);
-      else if (result.available === false) taken.push(username);
-      else errors.push(username);
-    }
-    if (i % 100 === 0 && i !== 0)
-      await processing.edit({ content: `🔍 Progress: **${i}/${lines.length}** TikTok dicek...`, components: [stopButton] });
-    await new Promise(r => setTimeout(r, 800));
-  }
-
-  activeJobs.delete(jobKey);
-  const checkedCount = available.length + taken.length + errors.length;
-  const output = [
-    stopped ? `=== HASIL CEK USERNAME TIKTOK (DIHENTIKAN di ${checkedCount}/${lines.length}) ===` : `=== HASIL CEK USERNAME TIKTOK ===`,
-    `Total dicek: ${checkedCount} | Tersedia: ${available.length} | Dipakai: ${taken.length} | Error: ${errors.length}`,
-    ``, `✅ TERSEDIA (${available.length}):`, ...available,
-    ``, `❌ DIPAKAI (${taken.length}):`, ...taken,
-    ``, `⚠️ ERROR/INVALID (${errors.length}):`, ...errors,
-  ].join("\n");
-
-  const file = new AttachmentBuilder(Buffer.from(output, "utf-8"), { name: "hasil_cek_tiktok.txt" });
-  await processing.edit({
-    content: stopped
-      ? `🛑 Dihentikan di **${checkedCount}/${lines.length}**. Tersedia: **${available.length}** | Dipakai: **${taken.length}**`
-      : `✅ Selesai! Tersedia: **${available.length}** | Dipakai: **${taken.length}**`,
-    components: [],
-    files: [file],
-  });
-});
-
-// BUTTON HANDLER
 client.on("interactionCreate", async (interaction) => {
   if (!interaction.isButton()) return;
 
   const guildId = interaction.guildId;
-  let jobKey = null;
 
-  if (interaction.customId === `stop_roblox_${guildId}`) jobKey = `roblox_${guildId}`;
-  if (interaction.customId === `stop_tiktok_${guildId}`) jobKey = `tiktok_${guildId}`;
+  if (interaction.customId !== `stop_roblox_${guildId}`) {
+    return;
+  }
 
-  if (!jobKey) return;
+  const job = activeJobs.get(`roblox_${guildId}`);
 
-  const job = activeJobs.get(jobKey);
-  if (!job) return interaction.reply({ content: "⚠️ Ga ada proses yang lagi jalan.", ephemeral: true });
+  if (!job) {
+    return interaction.reply({
+      content: "⚠️ Tidak ada proses bulk yang berjalan.",
+      ephemeral: true,
+    });
+  }
 
   job.stop = true;
-  await interaction.reply({ content: "🛑 Stop dikirim — nunggu batch ini kelar lalu berhenti.", ephemeral: true });
+
+  await interaction.reply({
+    content: "🛑 Perintah Stop diterima.",
+    ephemeral: true,
+  });
 });
+
+// ==============================
+// LOGIN
+// ==============================
+
+if (!TOKEN) {
+  throw new Error("TOKEN belum diatur di environment variables.");
+}
 
 client.login(TOKEN);
