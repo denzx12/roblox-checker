@@ -23,21 +23,7 @@ const client = new Client({
 function formatNumber(num) {
   if (typeof num !== "number") return "N/A";
 
-  const format = (value) =>
-    (Math.floor(value * 10) / 10)
-      .toFixed(1)
-      .replace(/\.0$/, "");
-
-  if (num >= 1_000_000_000)
-    return format(num / 1_000_000_000) + "B";
-
-  if (num >= 1_000_000)
-    return format(num / 1_000_000) + "M";
-
-  if (num >= 1_000)
-    return format(num / 1_000) + "k";
-
-  return String(num);
+  return num.toLocaleString("en-US");
 }
 
 // ================= ROBLOX API =================
