@@ -7,12 +7,8 @@ const {
 
 const axios = require("axios");
 
-// ================= CONFIG =================
-
 const TOKEN = process.env.TOKEN;
 const PREFIX = "!";
-
-// ================= DISCORD =================
 
 const client = new Client({
   intents: [
@@ -22,23 +18,24 @@ const client = new Client({
   ]
 });
 
-// ================= FORMAT NUMBER =================
+// ================= FORMAT ANGKA =================
 
 function formatNumber(num) {
-  if (num >= 1_000_000_000) {
-    return (num / 1_000_000_000)
-      .toFixed(1).replace(/\.0$/, "") + "B";
-  }
+  if (typeof num !== "number") return "N/A";
 
-  if (num >= 1_000_000) {
-    return (num / 1_000_000)
-      .toFixed(1).replace(/\.0$/, "") + "M";
-  }
+  const format = (value) =>
+    (Math.floor(value * 10) / 10)
+      .toFixed(1)
+      .replace(/\.0$/, "");
 
-  if (num >= 1_000) {
-    return (num / 1_000)
-      .toFixed(1).replace(/\.0$/, "") + "k";
-  }
+  if (num >= 1_000_000_000)
+    return format(num / 1_000_000_000) + "B";
+
+  if (num >= 1_000_000)
+    return format(num / 1_000_000) + "M";
+
+  if (num >= 1_000)
+    return format(num / 1_000) + "k";
 
   return String(num);
 }
@@ -48,44 +45,45 @@ function formatNumber(num) {
 async function getCount(url) {
   try {
     const response = await axios.get(url, {
-      timeout: 10000
+      timeout: 15000
     });
 
-    return response.data.count ?? 0;
-  } catch {
-    return 0;
+    const count = response.data.count;
+
+    return typeof count === "number" ? count : null;
+
+  } catch (error) {
+    console.error("Count API error:", error.message);
+    return null;
   }
 }
 
+// ================= CHECK USERNAME =================
+
 async function checkRoblox(username) {
-  // Find Roblox user
+
   const lookup = await axios.post(
     "https://users.roblox.com/v1/usernames/users",
     {
       usernames: [username],
       excludeBannedUsers: false
     },
-    { timeout: 10000 }
+    { timeout: 15000 }
   );
 
   const user = lookup.data.data?.[0];
 
-  // Username not found
-  if (!user) {
-    return null;
-  }
+  if (!user) return null;
 
   const userId = user.id;
 
-  // Get profile information
   const profileResponse = await axios.get(
     `https://users.roblox.com/v1/users/${userId}`,
-    { timeout: 10000 }
+    { timeout: 15000 }
   );
 
   const profile = profileResponse.data;
 
-  // Get social counts
   const [followers, following, friends] =
     await Promise.all([
       getCount(
@@ -99,7 +97,8 @@ async function checkRoblox(username) {
       )
     ]);
 
-  // Get avatar
+  // ================= AVATAR =================
+
   let avatar = null;
 
   try {
@@ -112,12 +111,16 @@ async function checkRoblox(username) {
           format: "Png",
           isCircular: false
         },
-        timeout: 10000
+        timeout: 15000
       }
     );
 
-    avatar = avatarResponse.data.data?.[0]?.imageUrl;
-  } catch {}
+    avatar =
+      avatarResponse.data.data?.[0]?.imageUrl || null;
+
+  } catch (error) {
+    console.error("Avatar error:", error.message);
+  }
 
   return {
     username: profile.name,
@@ -138,14 +141,18 @@ client.once("ready", () => {
   console.log("Roblox Username Checker Online!");
 });
 
-// ================= COMMAND =================
+// ================= COMMAND !CEK =================
 
 client.on("messageCreate", async (message) => {
-  if (message.author.bot) return;
 
+  if (message.author.bot) return;
   if (!message.content.startsWith(PREFIX)) return;
 
-  const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
+  const args = message.content
+    .slice(PREFIX.length)
+    .trim()
+    .split(/\s+/);
+
   const command = args.shift()?.toLowerCase();
 
   if (command !== "cek") return;
@@ -163,26 +170,31 @@ client.on("messageCreate", async (message) => {
   );
 
   try {
+
     const user = await checkRoblox(username);
 
     // ================= AVAILABLE =================
 
     if (!user) {
+
       const embed = new EmbedBuilder()
         .setColor(0x2ecc71)
         .setTitle("ROBLOX PROFILE CHECKER")
         .setDescription(
-          `**${username}**\n\n🟢 **USERNAME AVAILABLE**\nUsername tidak ditemukan di Roblox.`
+          `**${username}**\n\n🟢 **USERNAME AVAILABLE**`
         )
         .setFooter({
           text: "Roblox Username Checker"
         })
         .setTimestamp();
 
-      return loading.edit({ content: "", embeds: [embed] });
+      return loading.edit({
+        content: "",
+        embeds: [embed]
+      });
     }
 
-    // ================= TAKEN =================
+    // ================= ACCOUNT DATE =================
 
     const accountDate = new Date(user.created);
 
@@ -195,10 +207,14 @@ client.on("messageCreate", async (message) => {
       }
     );
 
+    // ================= EMBED =================
+
     const embed = new EmbedBuilder()
       .setColor(0x5865f2)
       .setTitle("ROBLOX PROFILE CHECKER")
-      .setURL(`https://www.roblox.com/users/${user.userId}/profile`)
+      .setURL(
+        `https://www.roblox.com/users/${user.userId}/profile`
+      )
       .setDescription(
         `**[${user.displayName}](https://www.roblox.com/users/${user.userId}/profile)**\n\n🔒 **USERNAME TAKEN**`
       )
@@ -249,10 +265,14 @@ client.on("messageCreate", async (message) => {
     });
 
   } catch (error) {
-    console.error(error.response?.data || error.message);
+
+    console.error(
+      "Roblox Checker Error:",
+      error.response?.data || error.message
+    );
 
     await loading.edit(
-      "❌ Terjadi kesalahan saat mengecek Roblox. Coba lagi nanti."
+      "❌ Gagal mengambil data Roblox. Coba lagi nanti."
     );
   }
 });
