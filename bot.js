@@ -30,7 +30,6 @@ async function getCount(url) {
     const count = response.data.count;
     return typeof count === "number" ? count : null;
   } catch (error) {
-    console.error("Count API Error:", error.message);
     return null;
   }
 }
@@ -86,42 +85,18 @@ async function checkRoblox(username) {
     console.error("Avatar Error:", error.message);
   }
 
-  // 5. Ambil Item yang SEDANG DIPAKAI (Avatar API)
+  // 5. Ambil Item yang SEDANG DIPAKAI (Pake API RoSeal / RoProxy)
   let items = [];
   let apiError = false;
   try {
-    // Ambil asset ID dari avatar
-    const avatarDetails = await axios.get(`https://avatar.roblox.com/v1/users/${userId}/avatar`, { timeout: 15000 });
+    // RoSeal API ini nge-bypass blokiran API internal Roblox
+    const rosealRes = await axios.get(`https://api.roseal.lol/api/roblox/users/${userId}/avatar`, { timeout: 15000 });
     
-    // Kumpulkan semua asset ID (baju, aksesoris, dll)
-    const assetIds = [];
-    if (avatarDetails.data.assets) {
-      avatarDetails.data.assets.forEach(asset => assetIds.push(asset.id));
+    // Ambil list asset dari response
+    if (rosealRes.data && rosealRes.data.assets) {
+      items = rosealRes.data.assets;
     }
-    
-    // Cari harga tiap item ke Catalog API (max 10 request biar ga kena limit)
-    const uniqueIds = [...new Set(assetIds)].slice(0, 10); 
-    
-    for (const id of uniqueIds) {
-      try {
-        const catalogRes = await axios.get(`https://catalog.roblox.com/v1/catalog/items/details`, {
-          params: { itemIds: id },
-          timeout: 10000
-        });
-        
-        if (catalogRes.data.data && catalogRes.data.data.length > 0) {
-          const itemData = catalogRes.data.data[0];
-          items.push({
-            name: itemData.name,
-            price: itemData.price || itemData.lowestPrice || 0
-          });
-        }
-      } catch (err) {
-        // Skip jika item tertentu gagal diambil harganya (misal limited/resale)
-      }
-      // Jeda sedikit biar ga kena rate limit
-      await new Promise(r => setTimeout(r, 300)); 
-    }
+
   } catch (error) {
     console.error("=== INVENTORY/Avatar API ERROR ===");
     console.error("Status:", error.response?.status);
@@ -134,11 +109,14 @@ async function checkRoblox(username) {
   const itemList = [];
 
   for (const item of items) {
-    if (item.price > 0) {
-      totalHarga += item.price;
-      itemList.push(`• ${item.name} — ${item.price.toLocaleString('id-ID')} Robux`);
+    const nama = item.name || 'Unknown Item';
+    const harga = item.price || item.recentAveragePrice || 0; // RoSeal biasanya ngasih field price atau recentAveragePrice
+
+    if (harga > 0) {
+      totalHarga += harga;
+      itemList.push(`• ${nama} — ${harga.toLocaleString('id-ID')} Robux`);
     } else {
-      itemList.push(`• ${item.name} — (Gratis/Tidak Diketahui)`);
+      itemList.push(`• ${nama} — (Gratis/Unknown)`);
     }
   }
 
@@ -236,10 +214,13 @@ client.on("messageCreate", async (message) => {
           value: `Gagal mengambil data item dari Roblox.`,
         });
       } else {
+        // Batasi maksimal 10 item biar ga kepanjangan di Discord
+        const displayItems = user.itemList.slice(0, 10);
+        
         embed.addFields({
           name: `👕 Item yang Sedang Dipakai`,
-          value: user.itemList.length
-            ? user.itemList.join('\n')
+          value: displayItems.length
+            ? displayItems.join('\n') + (user.itemList.length > 10 ? `\n...dan ${user.itemList.length - 10} item lainnya` : '')
             : 'Tidak ada item.',
         });
         embed.addFields({
