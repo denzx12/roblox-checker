@@ -18,14 +18,12 @@ const client = new Client({
 });
 
 // ================= FORMAT ANGKA =================
-
 function formatNumber(num) {
   if (typeof num !== "number") return "N/A";
   return num.toLocaleString("id-ID");
 }
 
 // ================= GET COUNT =================
-
 async function getCount(url) {
   try {
     const response = await axios.get(url, { timeout: 15000 });
@@ -38,9 +36,8 @@ async function getCount(url) {
 }
 
 // ================= ROBLOX CHECKER =================
-
 async function checkRoblox(username) {
-  // 1. Cek Username
+  // 1. Cek Username & Ambil ID
   const lookup = await axios.post(
     "https://users.roblox.com/v1/usernames/users",
     {
@@ -89,17 +86,46 @@ async function checkRoblox(username) {
     console.error("Avatar Error:", error.message);
   }
 
-  // 5. Ambil Data Inventory (Item & Harga)
+  // 5. Ambil Item yang SEDANG DIPAKAI (Avatar API)
   let items = [];
   let apiError = false;
   try {
-    const invRes = await axios.get(
-      `https://inventory.roblox.com/v1/users/${userId}/assets/collectibles?sortOrder=Asc&limit=100`,
-      { timeout: 15000 }
-    );
-    items = invRes.data.data || [];
+    // Ambil asset ID dari avatar
+    const avatarDetails = await axios.get(`https://avatar.roblox.com/v1/users/${userId}/avatar`, { timeout: 15000 });
+    
+    // Kumpulkan semua asset ID (baju, aksesoris, dll)
+    const assetIds = [];
+    if (avatarDetails.data.assets) {
+      avatarDetails.data.assets.forEach(asset => assetIds.push(asset.id));
+    }
+    
+    // Cari harga tiap item ke Catalog API (max 10 request biar ga kena limit)
+    const uniqueIds = [...new Set(assetIds)].slice(0, 10); 
+    
+    for (const id of uniqueIds) {
+      try {
+        const catalogRes = await axios.get(`https://catalog.roblox.com/v1/catalog/items/details`, {
+          params: { itemIds: id },
+          timeout: 10000
+        });
+        
+        if (catalogRes.data.data && catalogRes.data.data.length > 0) {
+          const itemData = catalogRes.data.data[0];
+          items.push({
+            name: itemData.name,
+            price: itemData.price || itemData.lowestPrice || 0
+          });
+        }
+      } catch (err) {
+        // Skip jika item tertentu gagal diambil harganya (misal limited/resale)
+      }
+      // Jeda sedikit biar ga kena rate limit
+      await new Promise(r => setTimeout(r, 300)); 
+    }
   } catch (error) {
-    console.error("Inventory Error:", error.message);
+    console.error("=== INVENTORY/Avatar API ERROR ===");
+    console.error("Status:", error.response?.status);
+    console.error("Message:", error.message);
     apiError = true;
   }
 
@@ -108,12 +134,11 @@ async function checkRoblox(username) {
   const itemList = [];
 
   for (const item of items) {
-    const nama = item.name || 'Unknown';
-    const harga = item.recentAveragePrice || 0;
-
-    if (harga > 0) {
-      totalHarga += harga;
-      itemList.push(`• ${nama} — ${harga.toLocaleString('id-ID')} Robux`);
+    if (item.price > 0) {
+      totalHarga += item.price;
+      itemList.push(`• ${item.name} — ${item.price.toLocaleString('id-ID')} Robux`);
+    } else {
+      itemList.push(`• ${item.name} — (Gratis/Tidak Diketahui)`);
     }
   }
 
@@ -133,14 +158,12 @@ async function checkRoblox(username) {
 }
 
 // ================= BOT READY =================
-
 client.once("ready", () => {
   console.log(`Logged in as ${client.user.tag}`);
   console.log("Roblox Checker Online!");
 });
 
 // ================= EVENT MESSAGE =================
-
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (!message.content.startsWith(PREFIX)) return;
@@ -158,7 +181,7 @@ client.on("messageCreate", async (message) => {
       return message.reply("❌ Masukkan username Roblox!\nContoh: `!cek haz3mn`");
     }
 
-    const loading = await message.reply("🔎 Sedang mengecek profil & inventory Roblox...");
+    const loading = await message.reply("🔎 Sedang mengecek profil & item avatar...");
 
     try {
       const user = await checkRoblox(username);
@@ -184,7 +207,7 @@ client.on("messageCreate", async (message) => {
 
       // ================= BIKIN EMBED =================
       const embed = new EmbedBuilder()
-        .setColor(user.apiError ? 0xffa500 : 0x5865f2) // Orange jika inventory error, Biru jika lancar
+        .setColor(user.apiError ? 0xffa500 : 0x5865f2) 
         .setTitle("ROBLOX PROFILE & INVENTORY")
         .setURL(`https://www.roblox.com/users/${user.userId}/profile`)
         .setDescription(
@@ -209,19 +232,18 @@ client.on("messageCreate", async (message) => {
       // Tampilkan Info Item & Harga
       if (user.apiError) {
         embed.addFields({
-          name: `⚠️ Info Inventory`,
-          value: `Gagal mengambil data item & harga dari Roblox (API sibuk/limit).`,
+          name: `⚠️ Info Item`,
+          value: `Gagal mengambil data item dari Roblox.`,
         });
       } else {
         embed.addFields({
-          name: `👕 Item yang Dipakai (${user.itemList.length})`,
+          name: `👕 Item yang Sedang Dipakai`,
           value: user.itemList.length
-            ? user.itemList.slice(0, 10).join('\n') +
-              (user.itemList.length > 10 ? `\n...dan ${user.itemList.length - 10} item lainnya` : '')
-            : 'Tidak ada item collectible.',
+            ? user.itemList.join('\n')
+            : 'Tidak ada item.',
         });
         embed.addFields({
-          name: '💰 Total Harga (Estimasi RAP)',
+          name: '💰 Total Harga (Item Dipakai)',
           value: `**${user.totalHarga.toLocaleString('id-ID')} Robux**`,
         });
       }
@@ -231,7 +253,6 @@ client.on("messageCreate", async (message) => {
     } catch (error) {
       console.error("=== CHECKER ERROR ===");
       console.error("Status:", error.response?.status);
-      console.error("Data:", error.response?.data);
       console.error("Message:", error.message);
 
       let errMsg = '❌ Gagal mengambil data Roblox. Coba lagi nanti.';
@@ -245,10 +266,9 @@ client.on("messageCreate", async (message) => {
 });
 
 // ================= LOGIN =================
-
 if (!TOKEN) {
-  console.error("TOKEN belum diatur!");
-  process.exit(1);
+    console.error("TOKEN belum diatur!");
+    process.exit(1);
 }
-
+  
 client.login(TOKEN);
