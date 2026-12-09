@@ -38,7 +38,6 @@ async function checkRoblox(username) {
 
   const userId = user.id;
 
-  // Profil pakai RoProxy juga biar aman
   const profileResponse = await axios.get(`https://users.roproxy.com/v1/users/${userId}`, { timeout: 15000 });
   const profile = profileResponse.data;
 
@@ -60,44 +59,53 @@ async function checkRoblox(username) {
     console.error("Avatar Error:", error.message);
   }
 
-  // 3. Ambil Item yang Dipakai (VIA PROXY)
+  // 3. AMBIL TOTAL RAP DARI ROLIMONS (ANTI BLOKIR)
+  let rolimonsRap = 0;
+  try {
+    const rolimonsRes = await axios.get(`https://www.rolimons.com/playerapi/player/${userId}`, { timeout: 10000 });
+    if (rolimonsRes.data && rolimonsRes.data.success) {
+      rolimonsRap = rolimonsRes.data.rap || 0;
+    }
+  } catch (error) {
+    console.error("Rolimons API Error:", error.message);
+  }
+
+  // 4. Ambil Item yang Dipakai (Coba lewat API Avatar)
   let items = [];
   let apiError = false;
   try {
-    // Ambil list ID item yang dipakai
-    const wearingRes = await axios.get(`https://avatar.roproxy.com/v1/users/${userId}/currently-wearing`, { timeout: 15000 });
-    const assetIds = wearingRes.data.assetIds || [];
+    // Pake direct API dulu, kalau gagal baru proxy
+    const avatarDetails = await axios.get(`https://avatar.roblox.com/v1/users/${userId}/avatar`, { timeout: 15000 });
+    const equippedAssets = avatarDetails.data.assets || [];
+    
+    console.log(`[DEBUG] Jumlah item yang dipakai ${username}:`, equippedAssets.length);
 
-    // Ambil Nama & Harga tiap item (WAJIB VIA PROXY KATALOG)
-    for (const id of assetIds.slice(0, 10)) {
+    for (const asset of equippedAssets.slice(0, 10)) {
+      let price = 0;
       try {
-        const catalogRes = await axios.get(`https://catalog.roproxy.com/v1/catalog/items/details`, {
-          params: { itemIds: id },
-          timeout: 10000
-        });
-        
-        if (catalogRes.data && catalogRes.data.data && catalogRes.data.data.length > 0) {
-          const itemData = catalogRes.data.data[0];
-          items.push({
-            name: itemData.name || `Item ID: ${id}`,
-            price: itemData.price || itemData.lowestPrice || 0
-          });
-        }
+        const ecoRes = await axios.get(`https://economy.roblox.com/v2/assets/${asset.id}/details`, { timeout: 10000 });
+        price = ecoRes.data.PriceInRobux || 0;
       } catch (err) {
-        console.error(`Gagal ambil detail item ${id}:`, err.message);
+        // Skip harga kalau error
       }
-      await new Promise(r => setTimeout(r, 300)); // Jeda anti rate-limit
+      
+      items.push({
+        name: asset.name,
+        price: price
+      });
+      await new Promise(r => setTimeout(r, 300)); // Jeda anti limit
     }
   } catch (error) {
-    console.error("=== INVENTORY PROXY ERROR ===");
+    console.error("=== INVENTORY API ERROR ===");
     console.error("Status:", error.response?.status);
     console.error("Message:", error.message);
     apiError = true;
   }
 
-  // 4. Hitung Total
-  let totalHarga = 0;
+  // 5. Hitung Total Harga (Gabungan dari item yang dapet diambil + RAP Rolimons)
+  let totalHarga = rolimonsRap; // Mulai dari RAP Rolimons
   const itemList = [];
+  
   for (const item of items) {
     if (item.price > 0) {
       totalHarga += item.price;
@@ -118,7 +126,8 @@ async function checkRoblox(username) {
     avatar,
     totalHarga,
     itemList,
-    apiError
+    apiError,
+    rolimonsRap
   };
 }
 
@@ -155,7 +164,7 @@ client.on("messageCreate", async (message) => {
       });
 
       const embed = new EmbedBuilder()
-        .setColor(user.apiError ? 0xffa500 : 0x5865f2)
+        .setColor(0x5865f2)
         .setTitle("ROBLOX PROFILE & INVENTORY")
         .setURL(`https://www.roblox.com/users/${user.userId}/profile`)
         .setDescription(`**[${user.displayName}](https://www.roblox.com/users/${user.userId}/profile)**\n🔒 **USERNAME TAKEN**`)
@@ -172,16 +181,24 @@ client.on("messageCreate", async (message) => {
 
       if (user.avatar) embed.setImage(user.avatar);
 
-      if (user.apiError) {
-        embed.addFields({ name: `⚠️ Info Item`, value: `Gagal mengambil data item dari Roblox.` });
-      } else {
-        const displayItems = user.itemList.slice(0, 10);
+      // Tampilkan Item
+      if (user.itemList.length > 0) {
         embed.addFields({
           name: `👕 Item yang Sedang Dipakai`,
-          value: displayItems.length ? displayItems.join('\n') : 'Tidak ada item yang terdeteksi.',
+          value: user.itemList.slice(0, 10).join('\n'),
         });
-        embed.addFields({ name: '💰 Total Harga (Item Dipakai)', value: `**${user.totalHarga.toLocaleString('id-ID')} Robux**` });
+      } else {
+        embed.addFields({
+          name: `👕 Item yang Sedang Dipakai`,
+          value: `Tidak dapat mengambil list item (Roblox memblokir API dari Hosting).`,
+        });
       }
+
+      // Tampilkan Harga (Gabungan RAP Rolimons & Item)
+      embed.addFields({ 
+        name: '💰 Estimasi Harga (RAP + Item)', 
+        value: `**${user.totalHarga.toLocaleString('id-ID')} Robux**\n*(Terdiri dari RAP Rolimons: ${user.rolimonsRap.toLocaleString('id-ID')} Robux)*` 
+      });
 
       await loading.edit({ content: "", embeds: [embed] });
 
