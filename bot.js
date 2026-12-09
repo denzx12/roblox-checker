@@ -1,4 +1,3 @@
-
 const {
   Client,
   GatewayIntentBits,
@@ -126,7 +125,7 @@ client.once("ready", () => {
   console.log("Roblox Username Checker Online!");
 });
 
-// ================= COMMAND !CEK =================
+// ================= EVENT MESSAGE =================
 
 client.on("messageCreate", async (message) => {
 
@@ -140,122 +139,191 @@ client.on("messageCreate", async (message) => {
 
   const command = args.shift()?.toLowerCase();
 
-  if (command !== "cek") return;
+  // ==========================================
+  // COMMAND !CEK
+  // ==========================================
+  if (command === "cek") {
+    const username = args[0];
 
-  const username = args[0];
+    if (!username) {
+      return message.reply(
+        "❌ Masukkan username Roblox!\nContoh: `!cek haz3mn`"
+      );
+    }
 
-  if (!username) {
-    return message.reply(
-      "❌ Masukkan username Roblox!\nContoh: `!cek haz3mn`"
+    const loading = await message.reply(
+      "🔎 Sedang mengecek username Roblox..."
     );
-  }
 
-  const loading = await message.reply(
-    "🔎 Sedang mengecek username Roblox..."
-  );
+    try {
+      const user = await checkRoblox(username);
 
-  try {
+      // ================= AVAILABLE =================
+      if (!user) {
+        const embed = new EmbedBuilder()
+          .setColor(0x2ecc71)
+          .setTitle("ROBLOX PROFILE CHECKER")
+          .setDescription(
+            `**${username}**\n\n🟢 **USERNAME AVAILABLE**`
+          )
+          .setFooter({
+            text: "Roblox Username Checker"
+          })
+          .setTimestamp();
 
-    const user = await checkRoblox(username);
+        return loading.edit({
+          content: "",
+          embeds: [embed]
+        });
+      }
 
-    // ================= AVAILABLE =================
+      // ================= ACCOUNT DATE =================
+      const formattedDate = new Date(
+        user.created
+      ).toLocaleDateString("id-ID", {
+        day: "numeric",
+        month: "long",
+        year: "numeric"
+      });
 
-    if (!user) {
-
+      // ================= EMBED =================
       const embed = new EmbedBuilder()
-        .setColor(0x2ecc71)
+        .setColor(0x5865f2)
         .setTitle("ROBLOX PROFILE CHECKER")
+        .setURL(
+          `https://www.roblox.com/users/${user.userId}/profile`
+        )
         .setDescription(
-          `**${username}**\n\n🟢 **USERNAME AVAILABLE**`
+          `**[${user.displayName}](https://www.roblox.com/users/${user.userId}/profile)**\n\n🔒 **USERNAME TAKEN**`
+        )
+        .addFields(
+          {
+            name: "Username",
+            value: user.username,
+            inline: false
+          },
+          {
+            name: "User ID",
+            value: String(user.userId),
+            inline: false
+          },
+          {
+            name: "Account Created",
+            value: formattedDate,
+            inline: false
+          },
+          {
+            name: "👥 Followers",
+            value: formatNumber(user.followers),
+            inline: true
+          },
+          {
+            name: "➡️ Following",
+            value: formatNumber(user.following),
+            inline: true
+          },
+          {
+            name: "🤝 Friends",
+            value: formatNumber(user.friends),
+            inline: true
+          }
         )
         .setFooter({
-          text: "Roblox Username Checker"
+          text: `Roblox User ID: ${user.userId}`
         })
         .setTimestamp();
 
-      return loading.edit({
+      if (user.avatar) {
+        embed.setThumbnail(user.avatar);
+      }
+
+      await loading.edit({
         content: "",
         embeds: [embed]
       });
+
+    } catch (error) {
+      console.error(
+        "Roblox Checker Error:",
+        error.response?.data || error.message
+      );
+
+      await loading.edit(
+        "❌ Gagal mengambil data Roblox. Coba lagi nanti."
+      );
+    }
+  }
+
+  // ==========================================
+  // COMMAND !avatar
+  // ==========================================
+  if (command === "avatar") {
+    const username = args[0];
+    if (!username) {
+      return message.reply('Kasih username Roblox-nya dulu. Contoh: `!avatar Builderman`');
     }
 
-    // ================= ACCOUNT DATE =================
+    const loadingMsg = await message.reply('🔎 Sedang mengambil data avatar...');
 
-    const formattedDate = new Date(
-      user.created
-    ).toLocaleDateString("id-ID", {
-      day: "numeric",
-      month: "long",
-      year: "numeric"
-    });
+    try {
+      // 1. Username → User ID
+      const userRes = await axios.post('https://users.roblox.com/v1/usernames/users', {
+        usernames: [username],
+        excludeBannedUsers: true
+      }, { timeout: 15000 });
 
-    // ================= EMBED =================
+      if (!userRes.data.data || userRes.data.data.length === 0) {
+        return loadingMsg.edit('❌ User Roblox nggak ditemukan.');
+      }
 
-    const embed = new EmbedBuilder()
-      .setColor(0x5865f2)
-      .setTitle("ROBLOX PROFILE CHECKER")
-      .setURL(
-        `https://www.roblox.com/users/${user.userId}/profile`
-      )
-      .setDescription(
-        `**[${user.displayName}](https://www.roblox.com/users/${user.userId}/profile)**\n\n🔒 **USERNAME TAKEN**`
-      )
-      .addFields(
-        {
-          name: "Username",
-          value: user.username,
-          inline: false
-        },
-        {
-          name: "User ID",
-          value: String(user.userId),
-          inline: false
-        },
-        {
-          name: "Account Created",
-          value: formattedDate,
-          inline: false
-        },
-        {
-          name: "👥 Followers",
-          value: formatNumber(user.followers),
-          inline: true
-        },
-        {
-          name: "➡️ Following",
-          value: formatNumber(user.following),
-          inline: true
-        },
-        {
-          name: "🤝 Friends",
-          value: formatNumber(user.friends),
-          inline: true
+      const userId = userRes.data.data[0].id;
+      const exactName = userRes.data.data[0].name;
+
+      // 2. Ambil Item Collectible (Limit 100) untuk dihitung total RAP-nya
+      const invRes = await axios.get(`https://inventory.roblox.com/v1/users/${userId}/assets/collectibles?sortOrder=Asc&limit=100`, { timeout: 15000 });
+      const items = invRes.data.data || [];
+
+      // 3. Hitung Total & Susun List
+      let totalHarga = 0;
+      const itemList = [];
+
+      for (const item of items) {
+        const nama = item.name || 'Unknown';
+        const harga = item.recentAveragePrice || 0;
+
+        if (harga > 0) {
+          totalHarga += harga;
+          itemList.push(`• ${nama} — ${harga.toLocaleString('id-ID')} Robux`);
         }
-      )
-      .setFooter({
-        text: `Roblox User ID: ${user.userId}`
-      })
-      .setTimestamp();
+      }
 
-    if (user.avatar) {
-      embed.setThumbnail(user.avatar);
+      // 4. Buat Embed
+      const embed = new EmbedBuilder()
+        .setTitle(`Avatar Roblox: ${exactName}`)
+        .setColor(0x00ff00)
+        .setURL(`https://www.roblox.com/users/${userId}/profile`)
+        // Pake link thumbnail full body
+        .setImage(`https://www.roblox.com/Avatar-thumbnail/image?userId=${userId}&width=420&height=420&format=png`)
+        .addFields({
+          name: `Item yang Dipakai (${itemList.length})`,
+          value: itemList.length
+            ? itemList.slice(0, 15).join('\n') +
+              (itemList.length > 15 ? `\n...dan ${itemList.length - 15} item lainnya` : '')
+            : 'Tidak ada item collectible.',
+        })
+        .addFields({
+          name: '💰 Total Harga (Estimasi RAP)',
+          value: `**${totalHarga.toLocaleString('id-ID')} Robux**`,
+        })
+        .setFooter({ text: 'Harga berdasarkan Recent Average Price, bisa berubah.' })
+        .setTimestamp();
+
+      await loadingMsg.edit({ content: '', embeds: [embed] });
+
+    } catch (error) {
+      console.error('Error di command avatar:', error.response?.data || error.message);
+      await loadingMsg.edit('❌ Waduh, ada error pas ngecek data ke Roblox. Coba lagi nanti.');
     }
-
-    await loading.edit({
-      content: "",
-      embeds: [embed]
-    });
-
-  } catch (error) {
-
-    console.error(
-      "Roblox Checker Error:",
-      error.response?.data || error.message
-    );
-
-    await loading.edit(
-      "❌ Gagal mengambil data Roblox. Coba lagi nanti."
-    );
   }
 });
 
