@@ -1,8 +1,12 @@
-const { Client, GatewayIntentBits, EmbedBuilder } = require("discord.js");
+const { Client, GatewayIntentBits, EmbedBuilder, Collection } = require("discord.js");
 const axios = require("axios");
 
 const TOKEN = process.env.TOKEN;
 const PREFIX = "!";
+
+// === TEMPAT NYIMPEN COOLDOWN ===
+const cooldowns = new Collection();
+const COOLDOWN_TIME = 15000; // 15 detik
 
 const client = new Client({
   intents: [
@@ -27,7 +31,6 @@ async function getCount(url) {
 }
 
 async function checkRoblox(username) {
-  // 1. Ambil ID & Profil
   const lookup = await axios.post("https://users.roblox.com/v1/usernames/users", {
     usernames: [username],
     excludeBannedUsers: false
@@ -38,18 +41,15 @@ async function checkRoblox(username) {
 
   const userId = user.id;
 
-  // Pake RoProxy buat profil
   const profileResponse = await axios.get(`https://users.roproxy.com/v1/users/${userId}`, { timeout: 15000 });
   const profile = profileResponse.data;
 
-  // Pake RoProxy buat sosmed
   const [followers, following, friends] = await Promise.all([
     getCount(`https://friends.roproxy.com/v1/users/${userId}/followers/count`),
     getCount(`https://friends.roproxy.com/v1/users/${userId}/followings/count`),
     getCount(`https://friends.roproxy.com/v1/users/${userId}/friends/count`)
   ]);
 
-  // 2. Ambil Gambar Avatar Full Body
   let avatar = null;
   try {
     const avatarResponse = await axios.get("https://thumbnails.roproxy.com/v1/users/avatar", {
@@ -85,6 +85,23 @@ client.on("messageCreate", async (message) => {
   const command = args.shift()?.toLowerCase();
 
   if (command === "cek") {
+    // === LOGIKA COOLDOWN DIMULAI ===
+    if (cooldowns.has(message.author.id)) {
+      const expirationTime = cooldowns.get(message.author.id) + COOLDOWN_TIME;
+      
+      if (Date.now() < expirationTime) {
+        const timeLeft = (expirationTime - Date.now()) / 1000;
+        return message.reply(`⏳ Sabar ya! Tunggu **${timeLeft.toFixed(1)} detik** lagi sebelum pakai command ini.`);
+      }
+    }
+
+    // Set cooldown buat user ini
+    cooldowns.set(message.author.id, Date.now());
+    
+    // Hapus cooldown dari memory setelah waktunya habis (biar memori bot ga penuh)
+    setTimeout(() => cooldowns.delete(message.author.id), COOLDOWN_TIME);
+    // === LOGIKA COOLDOWN SELESAI ===
+
     const username = args[0];
     if (!username) return message.reply("❌ Masukkan username Roblox!\nContoh: `!cek haz3mn`");
 
@@ -106,7 +123,7 @@ client.on("messageCreate", async (message) => {
       });
 
       const embed = new EmbedBuilder()
-        .setColor(0x5865f2) // Warna biru keren
+        .setColor(0x5865f2)
         .setTitle("ROBLOX PROFILE CHECKER")
         .setURL(`https://www.roblox.com/users/${user.userId}/profile`)
         .setDescription(`**[${user.displayName}](https://www.roblox.com/users/${user.userId}/profile)**\n🔒 **USERNAME TAKEN**`)
@@ -121,7 +138,6 @@ client.on("messageCreate", async (message) => {
         .setFooter({ text: `Roblox User ID: ${user.userId}` })
         .setTimestamp();
 
-      // Tampilkan Gambar Avatar Full Body
       if (user.avatar) embed.setImage(user.avatar);
 
       await loading.edit({ content: "", embeds: [embed] });
