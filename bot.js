@@ -1,11 +1,11 @@
 const { Client, GatewayIntentBits, EmbedBuilder, Collection, AttachmentBuilder } = require("discord.js");
 const axios = require("axios");
-const { Client: UsernameClient } = require("@17secrets/usernames"); // <-- Library baru
+const { Client: UsernameClient } = require("@17secrets/usernames"); // <-- Library Discord Checker
 
 const TOKEN = process.env.TOKEN;
 const PREFIX = "!";
 
-// === ID CHANNEL TUJUAN UNTUK HASIL !BULK & !BULKD ===
+// === ID CHANNEL TUJUAN UNTUK HASIL BULK ===
 const TARGET_CHANNEL_ID = "1580444780251447407"; 
 
 // === INISIALISASI CLIENT UNTUK CEK USERNAME ===
@@ -85,9 +85,8 @@ async function checkRoblox(username) {
 // ==========================================
 async function checkDiscord(username) {
   try {
-    // Library @17secrets/usernames mengembalikan object IResponse
     const result = await usernameChecker.discord(username);
-    return result; // { available: true/false, message: string, ... }
+    return result; 
   } catch (error) {
     console.error(`Discord check error untuk ${username}:`, error.message);
     return { available: null, message: "Error" };
@@ -238,7 +237,6 @@ client.on("messageCreate", async (message) => {
         await new Promise(r => setTimeout(r, delayPerBatch)); 
       }
 
-      // Kirim ke Channel Target
       try {
         const targetChannel = await client.channels.fetch(TARGET_CHANNEL_ID);
         if (!targetChannel) return loading.edit("❌ Gagal mengirim hasil. Channel tujuan tidak ditemukan.");
@@ -333,14 +331,13 @@ client.on("messageCreate", async (message) => {
         return loading.edit("❌ File `.txt` kosong atau formatnya salah. Pastikan 1 username per baris.");
       }
 
-      // Batasan aman untuk Discord adalah 100 nama per file
       if (usernames.length > 100) {
         usernames = usernames.slice(0, 100);
         message.channel.send("⚠️ *File lu lebih dari 100 nama. Bot hanya akan mengecek 100 nama pertama agar tidak kena rate-limit Discord.*");
       }
 
       let availableList = [];
-      const delayPerCheck = 1000; // Jeda 1 detik per username (biar aman)
+      const delayPerCheck = 1000; // Jeda 1 detik per username
       const estimatedSeconds = usernames.length * (delayPerCheck / 1000);
       
       await loading.edit(`⏳ **Memproses ${usernames.length} username Discord...**\nEstimasi waktu: **±${Math.ceil(estimatedSeconds)} detik**`);
@@ -354,11 +351,9 @@ client.on("messageCreate", async (message) => {
         } catch (err) {
           console.error(`Gagal cek ${name}:`, err.message);
         }
-        // Jeda antar request
         await new Promise(r => setTimeout(r, delayPerCheck)); 
       }
 
-      // Kirim ke Channel Target
       try {
         const targetChannel = await client.channels.fetch(TARGET_CHANNEL_ID);
         if (!targetChannel) return loading.edit("❌ Gagal mengirim hasil. Channel tujuan tidak ditemukan.");
