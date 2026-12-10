@@ -38,16 +38,18 @@ async function checkRoblox(username) {
 
   const userId = user.id;
 
+  // Pake RoProxy buat profil
   const profileResponse = await axios.get(`https://users.roproxy.com/v1/users/${userId}`, { timeout: 15000 });
   const profile = profileResponse.data;
 
+  // Pake RoProxy buat sosmed
   const [followers, following, friends] = await Promise.all([
     getCount(`https://friends.roproxy.com/v1/users/${userId}/followers/count`),
     getCount(`https://friends.roproxy.com/v1/users/${userId}/followings/count`),
     getCount(`https://friends.roproxy.com/v1/users/${userId}/friends/count`)
   ]);
 
-  // 2. Ambil Gambar Avatar
+  // 2. Ambil Gambar Avatar Full Body
   let avatar = null;
   try {
     const avatarResponse = await axios.get("https://thumbnails.roproxy.com/v1/users/avatar", {
@@ -59,52 +61,6 @@ async function checkRoblox(username) {
     console.error("Avatar Error:", error.message);
   }
 
-  // 3. AMBIL DATA DARI BLOX.LINK (Nge-bypass blokir Roblox)
-  let items = [];
-  let totalRap = 0;
-  let apiError = false;
-
-  try {
-    // Ambil RAP (Recent Average Price)
-    const rapRes = await axios.get(`https://api.blox.link/v4/public/roblox/user/${userId}/rap`, { timeout: 10000 });
-    if (rapRes.data && rapRes.data.rap) {
-      totalRap = rapRes.data.rap;
-    }
-
-    // Ambil item yang dipakai
-    const avatarRes = await axios.get(`https://api.blox.link/v4/public/roblox/user/${userId}/avatar`, { timeout: 10000 });
-    if (avatarRes.data && avatarRes.data.assets) {
-      // Ambil 10 item pertama
-      const assets = avatarRes.data.assets.slice(0, 10);
-      
-      for (const asset of assets) {
-        items.push({
-          name: asset.name || "Unknown Item",
-          price: asset.price || 0 // Blox.link biasanya ngasih harga
-        });
-      }
-    }
-
-  } catch (error) {
-    console.error("=== BLOX.LINK ERROR ===");
-    console.error("Status:", error.response?.status);
-    console.error("Message:", error.message);
-    apiError = true;
-  }
-
-  // 4. Hitung Total
-  let totalHarga = totalRap; // Mulai dari RAP akun
-  const itemList = [];
-  
-  for (const item of items) {
-    if (item.price > 0) {
-      totalHarga += item.price;
-      itemList.push(`• ${item.name} — ${item.price.toLocaleString('id-ID')} Robux`);
-    } else {
-      itemList.push(`• ${item.name} — (Gratis/Unknown)`);
-    }
-  }
-
   return {
     username: profile.name,
     displayName: profile.displayName,
@@ -113,11 +69,7 @@ async function checkRoblox(username) {
     followers,
     following,
     friends,
-    avatar,
-    totalHarga,
-    itemList,
-    apiError,
-    totalRap
+    avatar
   };
 }
 
@@ -136,7 +88,7 @@ client.on("messageCreate", async (message) => {
     const username = args[0];
     if (!username) return message.reply("❌ Masukkan username Roblox!\nContoh: `!cek haz3mn`");
 
-    const loading = await message.reply("🔎 Sedang mengecek profil & item avatar...");
+    const loading = await message.reply("🔎 Sedang mengecek profil Roblox...");
 
     try {
       const user = await checkRoblox(username);
@@ -154,8 +106,8 @@ client.on("messageCreate", async (message) => {
       });
 
       const embed = new EmbedBuilder()
-        .setColor(user.apiError ? 0xffa500 : 0x5865f2)
-        .setTitle("ROBLOX PROFILE & INVENTORY")
+        .setColor(0x5865f2) // Warna biru keren
+        .setTitle("ROBLOX PROFILE CHECKER")
         .setURL(`https://www.roblox.com/users/${user.userId}/profile`)
         .setDescription(`**[${user.displayName}](https://www.roblox.com/users/${user.userId}/profile)**\n🔒 **USERNAME TAKEN**`)
         .addFields(
@@ -169,32 +121,13 @@ client.on("messageCreate", async (message) => {
         .setFooter({ text: `Roblox User ID: ${user.userId}` })
         .setTimestamp();
 
+      // Tampilkan Gambar Avatar Full Body
       if (user.avatar) embed.setImage(user.avatar);
-
-      // Tampilkan Item
-      if (user.itemList.length > 0) {
-        embed.addFields({
-          name: `👕 Item yang Sedang Dipakai`,
-          value: user.itemList.join('\n'),
-        });
-      } else {
-        embed.addFields({
-          name: `👕 Item yang Sedang Dipakai`,
-          value: `Tidak dapat mengambil list item.`,
-        });
-      }
-
-      // Tampilkan Harga
-      embed.addFields({ 
-        name: '💰 Estimasi Harga (RAP)', 
-        value: `**${user.totalHarga.toLocaleString('id-ID')} Robux**` 
-      });
 
       await loading.edit({ content: "", embeds: [embed] });
 
     } catch (error) {
       console.error("=== CHECKER ERROR ===");
-      console.error("Status:", error.response?.status);
       console.error("Message:", error.message);
       await loading.edit('❌ Gagal mengambil data. Coba lagi nanti.');
     }
