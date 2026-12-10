@@ -1,19 +1,18 @@
 const { Client, GatewayIntentBits, EmbedBuilder, Collection, AttachmentBuilder } = require("discord.js");
 const axios = require("axios");
-const { Client: UsernameClient } = require("@17secrets/usernames"); // <-- Library Discord Checker
 
 const TOKEN = process.env.TOKEN;
 const PREFIX = "!";
 
-// === ID CHANNEL TUJUAN UNTUK HASIL BULK ===
+// === ID CHANNEL TUJUAN UNTUK HASIL BULK ROBLOX ===
 const TARGET_CHANNEL_ID = "1580444780251447407"; 
-
-// === INISIALISASI CLIENT UNTUK CEK USERNAME ===
-const usernameChecker = new UsernameClient();
 
 // === TEMPAT NYIMPEN COOLDOWN ===
 const cooldowns = new Collection();
 const COOLDOWN_TIME = 15000; // 15 detik
+
+// === TEMPAT NYIMPEN PROSES BULK YANG LAGI JALAN ===
+const activeJobs = new Collection();
 
 const client = new Client({
   intents: [
@@ -28,9 +27,6 @@ function formatNumber(num) {
   return num.toLocaleString("id-ID");
 }
 
-// ==========================================
-// FUNGSI CHECKER ROBLOX
-// ==========================================
 async function getCount(url) {
   try {
     const response = await axios.get(url, { timeout: 15000 });
@@ -80,29 +76,10 @@ async function checkRoblox(username) {
   };
 }
 
-// ==========================================
-// FUNGSI CHECKER DISCORD
-// ==========================================
-async function checkDiscord(username) {
-  try {
-    const result = await usernameChecker.discord(username);
-    return result; 
-  } catch (error) {
-    console.error(`Discord check error untuk ${username}:`, error.message);
-    return { available: null, message: "Error" };
-  }
-}
-
-// ==========================================
-// BOT READY
-// ==========================================
 client.once("ready", () => {
   console.log(`Logged in as ${client.user.tag}`);
 });
 
-// ==========================================
-// EVENT MESSAGE
-// ==========================================
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (!message.content.startsWith(PREFIX)) return;
@@ -110,8 +87,22 @@ client.on("messageCreate", async (message) => {
   const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
   const command = args.shift()?.toLowerCase();
 
-  // === LOGIKA COOLDOWN ===
-  const allCommands = ["cek", "bulk", "cekd", "bulkd"];
+  // ==========================================
+  // COMMAND !STOP (BATALKAN PROSES BULK)
+  // ==========================================
+  if (command === "stop") {
+    if (activeJobs.has(message.author.id)) {
+      activeJobs.delete(message.author.id); // Hapus dari daftar aktif
+      return message.reply("🛑 **Sinyal stop diterima!** Bot akan menghentikan proses pengecekan dalam beberapa detik ke depan.");
+    } else {
+      return message.reply("❌ Lu nggak sedang menjalankan proses `!bulk` apa pun.");
+    }
+  }
+
+  // ==========================================
+  // LOGIKA COOLDOWN (Hanya untuk !cek dan !bulk)
+  // ==========================================
+  const allCommands = ["cek", "bulk"];
   if (allCommands.includes(command)) {
     if (cooldowns.has(message.author.id)) {
       const expirationTime = cooldowns.get(message.author.id) + COOLDOWN_TIME;
@@ -177,6 +168,8 @@ client.on("messageCreate", async (message) => {
   // 2. COMMAND !BULK (ROBLOX - FILE TXT)
   // ==========================================
   if (command === "bulk") {
+    if (activeJobs.has(message.author.id)) return message.reply("⚠️ Lu masih punya proses `!bulk` yang jalan. Ketik `!stop` dulu kalau mau batalin.");
+
     let attachment = message.attachments.first();
     if (!attachment && message.reference) {
       const repliedMessage = await message.fetchReference();
@@ -187,15 +180,18 @@ client.on("messageCreate", async (message) => {
       return message.reply("❌ Kirim file `.txt` bareng command ini (atau reply pesan yang ada file `.txt`-nya)!\nContoh: Ketik `!bulk` sambil nge-attach file `usernames.txt`.");
     }
 
-    const loading = await message.reply("✅ **File diterima!** Bot sedang mengecek username Roblox di latar belakang. Hasil valid akan dikirim ke channel rahasia.");
+    const loading = await message.reply("✅ **File diterima!** Bot sedang mengecek username Roblox di latar belakang. Ketik `!stop` untuk membatalkan.");
 
     try {
+      activeJobs.set(message.author.id, true); // Tandai user ini aktif
+      
       const response = await axios.get(attachment.url);
       const textContent = response.data;
       
       let usernames = textContent.split(/\r?\n/).map(u => u.trim()).filter(Boolean);
       
       if (usernames.length === 0) {
+        activeJobs.delete(message.author.id);
         return loading.edit("❌ File `.txt` kosong atau formatnya salah. Pastikan 1 username per baris.");
       }
 
@@ -209,9 +205,14 @@ client.on("messageCreate", async (message) => {
       const delayPerBatch = 1500; // 1.5 detik
       const estimatedSeconds = totalBatches * (delayPerBatch / 1000); 
       
-      await loading.edit(`⏳ **Memproses ${usernames.length} username Roblox...**\nEstimasi waktu: **±${Math.ceil(estimatedSeconds)} detik**`);
+      await loading.edit(`⏳ **Memproses ${usernames.length} username Roblox...**\nEstimasi waktu: **±${Math.ceil(estimatedSeconds)} detik**\n*(Ketik \`!stop\` untuk membatalkan)*`);
 
       for (let i = 0; i < usernames.length; i += 10) {
+        // CEK APAKAH USER UDAH KETIK !STOP
+        if (!activeJobs.has(message.author.id)) {
+          return loading.edit(`🛑 **Proses dibatalkan oleh user!** Bot berhenti di nama ke-${i}.`);
+        }
+
         const chunk = usernames.slice(i, i + 10);
         
         try {
@@ -236,6 +237,9 @@ client.on("messageCreate", async (message) => {
         }
         await new Promise(r => setTimeout(r, delayPerBatch)); 
       }
+
+      // Kalau selesai normal, hapus dari daftar aktif
+      activeJobs.delete(message.author.id);
 
       try {
         const targetChannel = await client.channels.fetch(TARGET_CHANNEL_ID);
@@ -266,124 +270,8 @@ client.on("messageCreate", async (message) => {
       }
 
     } catch (error) {
+       activeJobs.delete(message.author.id);
        console.error("=== BULK ROBLOX ERROR ===");
-       await loading.edit("❌ Gagal mengecek file. Pastikan format isinya 1 username per baris.");
-    }
-  }
-
-  // ==========================================
-  // 3. COMMAND !CEKD (DISCORD)
-  // ==========================================
-  if (command === "cekd") {
-    const username = args[0];
-    if (!username) return message.reply("❌ Masukkan username Discord!\nContoh: `!cekd admin`");
-
-    const loading = await message.reply("🔎 Sedang mengecek username Discord...");
-
-    try {
-      const result = await checkDiscord(username);
-      
-      if (result.available === null) {
-        return loading.edit(`❌ Gagal mengecek username **${username}**. Terjadi error pada API.`);
-      }
-
-      const embed = new EmbedBuilder()
-        .setTitle("DISCORD USERNAME CHECKER")
-        .setDescription(`**${username}**`)
-        .addFields(
-          { name: "Status", value: result.available ? "🟢 **AVAILABLE**" : "🔴 **TAKEN**", inline: true },
-          { name: "Keterangan", value: result.message || "Tidak ada info", inline: true }
-        )
-        .setColor(result.available ? 0x2ecc71 : 0xed4245) // Hijau / Merah
-        .setTimestamp();
-
-      await loading.edit({ content: "", embeds: [embed] });
-
-    } catch (error) {
-      console.error("=== DISCORD CHECKER ERROR ===", error.message);
-      await loading.edit('❌ Gagal mengecek username Discord. Coba lagi nanti.');
-    }
-  }
-
-  // ==========================================
-  // 4. COMMAND !BULKD (DISCORD - FILE TXT)
-  // ==========================================
-  if (command === "bulkd") {
-    let attachment = message.attachments.first();
-    if (!attachment && message.reference) {
-      const repliedMessage = await message.fetchReference();
-      attachment = repliedMessage.attachments.first();
-    }
-
-    if (!attachment || !attachment.name.endsWith('.txt')) {
-      return message.reply("❌ Kirim file `.txt` bareng command ini (atau reply pesan yang ada file `.txt`-nya)!\nContoh: Ketik `!bulkd` sambil nge-attach file `discord_usernames.txt`.");
-    }
-
-    const loading = await message.reply("✅ **File diterima!** Bot sedang mengecek username Discord di latar belakang. Hasil valid akan dikirim ke channel rahasia.");
-
-    try {
-      const response = await axios.get(attachment.url);
-      const textContent = response.data;
-      
-      let usernames = textContent.split(/\r?\n/).map(u => u.trim()).filter(Boolean);
-      
-      if (usernames.length === 0) {
-        return loading.edit("❌ File `.txt` kosong atau formatnya salah. Pastikan 1 username per baris.");
-      }
-
-      if (usernames.length > 100) {
-        usernames = usernames.slice(0, 100);
-        message.channel.send("⚠️ *File lu lebih dari 100 nama. Bot hanya akan mengecek 100 nama pertama agar tidak kena rate-limit Discord.*");
-      }
-
-      let availableList = [];
-      const delayPerCheck = 1000; // Jeda 1 detik per username
-      const estimatedSeconds = usernames.length * (delayPerCheck / 1000);
-      
-      await loading.edit(`⏳ **Memproses ${usernames.length} username Discord...**\nEstimasi waktu: **±${Math.ceil(estimatedSeconds)} detik**`);
-
-      for (const name of usernames) {
-        try {
-          const result = await checkDiscord(name);
-          if (result.available === true) {
-            availableList.push(name);
-          }
-        } catch (err) {
-          console.error(`Gagal cek ${name}:`, err.message);
-        }
-        await new Promise(r => setTimeout(r, delayPerCheck)); 
-      }
-
-      try {
-        const targetChannel = await client.channels.fetch(TARGET_CHANNEL_ID);
-        if (!targetChannel) return loading.edit("❌ Gagal mengirim hasil. Channel tujuan tidak ditemukan.");
-
-        if (availableList.length === 0) {
-          await targetChannel.send(`📝 **Discord Bulk Check Selesai.** Dari ${usernames.length} nama, **TIDAK ADA** yang valid/available.`);
-          return loading.edit("✅ Pengecekan selesai. Hasil kosong (tidak ada yang valid).");
-        }
-
-        const validText = availableList.join('\n');
-        const buffer = Buffer.from(validText, 'utf-8');
-        const newFileName = `VALID_DISCORD_${attachment.name}`;
-        const newAttachment = new AttachmentBuilder(buffer, { name: newFileName });
-
-        const embed = new EmbedBuilder()
-          .setColor(0x2ecc71)
-          .setTitle("✅ VALID DISCORD USERNAME DITEMUKAN!")
-          .setDescription(`Berhasil menemukan **${availableList.length} username** Discord yang tersedia dari total ${usernames.length} yang dicek.`)
-          .setTimestamp();
-
-        await targetChannel.send({ embeds: [embed], files: [newAttachment] });
-        await loading.edit(`✅ Pengecekan selesai! **${availableList.length} nama valid** telah dikirim ke channel rahasia.`);
-
-      } catch (err) {
-        console.error("Gagal kirim ke target channel:", err.message);
-        await loading.edit("❌ Bot gagal mengirim ke channel target. Pastikan bot sudah diundang dan punya izin kirim file.");
-      }
-
-    } catch (error) {
-       console.error("=== BULKD DISCORD ERROR ===");
        await loading.edit("❌ Gagal mengecek file. Pastikan format isinya 1 username per baris.");
     }
   }
