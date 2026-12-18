@@ -36,7 +36,38 @@ async function getCount(url) {
   }
 }
 
+// === FUNGSI AMBIL AVATAR (DENGAN RETRY KALAU PENDING) ===
+async function fetchAvatar(userId, retries = 5) {
+  for (let i = 0; i < retries; i++) {
+    try {
+      const res = await axios.get("https://thumbnails.roblox.com/v1/users/avatar", {
+        params: {
+          userIds: userId,
+          size: "420x420",
+          format: "Png",
+          isCircular: false
+        },
+        timeout: 15000
+      });
+
+      const data = res.data.data?.[0];
+
+      if (data && data.state === "Completed" && data.imageUrl) {
+        return data.imageUrl;
+      }
+
+      // Kalau state masih "Pending", tunggu bentar lalu coba lagi
+      await new Promise(r => setTimeout(r, 1500));
+    } catch (e) {
+      // Kalau error, tunggu bentar lalu coba lagi
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
+  return null;
+}
+
 async function checkRoblox(username) {
+  // 1) Cari User ID
   const lookup = await axios.post("https://users.roblox.com/v1/usernames/users", {
     usernames: [username],
     excludeBannedUsers: false
@@ -46,23 +77,24 @@ async function checkRoblox(username) {
   if (!user) return null;
 
   const userId = user.id;
-  const profileResponse = await axios.get(`https://users.roproxy.com/v1/users/${userId}`, { timeout: 15000 });
-  const profile = profileResponse.data;
 
+  // 2) Ambil profil (direct roblox, fallback ke roproxy kalau gagal)
+  let profile;
+  try {
+    profile = (await axios.get(`https://users.roblox.com/v1/users/${userId}`, { timeout: 15000 })).data;
+  } catch {
+    profile = (await axios.get(`https://users.roproxy.com/v1/users/${userId}`, { timeout: 15000 })).data;
+  }
+
+  // 3) Ambil counts (parallel)
   const [followers, following, friends] = await Promise.all([
-    getCount(`https://friends.roproxy.com/v1/users/${userId}/followers/count`),
-    getCount(`https://friends.roproxy.com/v1/users/${userId}/followings/count`),
-    getCount(`https://friends.roproxy.com/v1/users/${userId}/friends/count`)
+    getCount(`https://friends.roblox.com/v1/users/${userId}/followers/count`),
+    getCount(`https://friends.roblox.com/v1/users/${userId}/followings/count`),
+    getCount(`https://friends.roblox.com/v1/users/${userId}/friends/count`)
   ]);
 
-  let avatar = null;
-  try {
-    const avatarResponse = await axios.get("https://thumbnails.roproxy.com/v1/users/avatar", {
-      params: { userIds: userId, size: "420x420", format: "Png", isCircular: false },
-      timeout: 15000
-    });
-    avatar = avatarResponse.data.data?.[0]?.imageUrl || null;
-  } catch (error) {}
+  // 4) Ambil avatar (dengan retry)
+  const avatar = await fetchAvatar(userId);
 
   return {
     username: profile.name,
@@ -92,7 +124,7 @@ client.on("messageCreate", async (message) => {
   // ==========================================
   if (command === "stop") {
     if (activeJobs.has(message.author.id)) {
-      activeJobs.delete(message.author.id); // Hapus dari daftar aktif
+      activeJobs.delete(message.author.id);
       return message.reply("🛑 **Sinyal stop diterima!** Bot akan menghentikan proses pengecekan dalam beberapa detik ke depan.");
     } else {
       return message.reply("❌ Lu nggak sedang menjalankan proses `!bulk` apa pun.");
@@ -155,11 +187,20 @@ client.on("messageCreate", async (message) => {
         .setFooter({ text: `Roblox User ID: ${user.userId}` })
         .setTimestamp();
 
-      if (user.avatar) embed.setImage(user.avatar);
+      // === SET FOTO PROFIL ===
+      if (user.avatar) {
+        embed.setImage(user.avatar);
+      } else {
+        console.warn(`[AVATAR] Gagal ambil avatar untuk userId ${user.userId} (username: ${user.username})`);
+        // Optional: pakai thumbnail fallback kalau avatar gagal
+        embed.setThumbnail(`https://www.roblox.com/headshot-thumbnail/image?userId=${user.userId}&width=420&height=420&format=png`);
+      }
+
       await loading.edit({ content: "", embeds: [embed] });
 
     } catch (error) {
       console.error("=== ROBLOX CHECKER ERROR ===");
+      console.error(error);
       await loading.edit('❌ Gagal mengambil data. Coba lagi nanti.');
     }
   }
@@ -183,13 +224,13 @@ client.on("messageCreate", async (message) => {
     const loading = await message.reply("✅ **File diterima!** Bot sedang mengecek username Roblox di latar belakang. Ketik `!stop` untuk membatalkan.");
 
     try {
-      activeJobs.set(message.author.id, true); // Tandai user ini aktif
-      
+      activeJobs.set(message.author.id, true);
+
       const response = await axios.get(attachment.url);
       const textContent = response.data;
-      
+
       let usernames = textContent.split(/\r?\n/).map(u => u.trim()).filter(Boolean);
-      
+
       if (usernames.length === 0) {
         activeJobs.delete(message.author.id);
         return loading.edit("❌ File `.txt` kosong atau formatnya salah. Pastikan 1 username per baris.");
@@ -201,17 +242,16 @@ client.on("messageCreate", async (message) => {
       }
 
       let availableList = [];
-      
+
       await loading.edit(`⏳ **Memproses ${usernames.length} username Roblox...**\n*(Ketik \`!stop\` untuk membatalkan)*`);
 
       for (let i = 0; i < usernames.length; i += 10) {
-        // CEK APAKAH USER UDAH KETIK !STOP
         if (!activeJobs.has(message.author.id)) {
           return loading.edit(`🛑 **Proses dibatalkan oleh user!** Bot berhenti di nama ke-${i}.`);
         }
 
         const chunk = usernames.slice(i, i + 10);
-        
+
         try {
           const lookup = await axios.post("https://users.roblox.com/v1/usernames/users", {
             usernames: chunk,
@@ -227,16 +267,13 @@ client.on("messageCreate", async (message) => {
             }
           }
         } catch (err) {
-          // Kalau kena rate limit (429), tetap tunggu sebentar biar bisa retry
           if (err.response && err.response.status === 429) {
-             await new Promise(r => setTimeout(r, 5000)); 
-             i -= 10; 
+            await new Promise(r => setTimeout(r, 5000));
+            i -= 10;
           }
         }
-        // ❌ DELAY DIHAPUS — tidak ada jeda lagi antar batch
       }
 
-      // Kalau selesai normal, hapus dari daftar aktif
       activeJobs.delete(message.author.id);
 
       try {
@@ -268,9 +305,9 @@ client.on("messageCreate", async (message) => {
       }
 
     } catch (error) {
-       activeJobs.delete(message.author.id);
-       console.error("=== BULK ROBLOX ERROR ===");
-       await loading.edit("❌ Gagal mengecek file. Pastikan format isinya 1 username per baris.");
+      activeJobs.delete(message.author.id);
+      console.error("=== BULK ROBLOX ERROR ===");
+      await loading.edit("❌ Gagal mengecek file. Pastikan format isinya 1 username per baris.");
     }
   }
 });
