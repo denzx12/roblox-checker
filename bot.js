@@ -12,7 +12,11 @@ const axios = require("axios");
 const TOKEN = process.env.TOKEN;
 const PREFIX = "!";
 
-const TARGET_CHANNEL_ID = "1580444780251447407";
+// Channel tujuan kirim hasil !bulk (bisa diatur dari Railway Variables)
+const TARGET_CHANNEL_ID = process.env.TARGET_CHANNEL_ID || "1580444780251447407";
+
+// Kalau diisi, bot cuma respon di server (guild) ini. Kalau kosong, bot respon di semua server.
+const ALLOWED_GUILD = process.env.ALLOWED_GUILD || null;
 
 const cooldowns = new Collection();
 const COOLDOWN_TIME = 15000;
@@ -145,6 +149,8 @@ async function checkRobloxAvatarOnly(username) {
 
 client.once("ready", () => {
   console.log(`Logged in as ${client.user.tag}`);
+  console.log(`TARGET_CHANNEL_ID: ${TARGET_CHANNEL_ID}`);
+  console.log(`ALLOWED_GUILD: ${ALLOWED_GUILD || "(semua server)"}`);
 });
 
 // === BUTTON INTERACTION HANDLER (STOP BUTTON) ===
@@ -169,6 +175,9 @@ client.on("interactionCreate", async (interaction) => {
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
   if (!message.content.startsWith(PREFIX)) return;
+
+  // Batasi bot hanya di server tertentu kalau ALLOWED_GUILD di-set
+  if (ALLOWED_GUILD && message.guildId !== ALLOWED_GUILD) return;
 
   const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
   const command = args.shift()?.toLowerCase();
