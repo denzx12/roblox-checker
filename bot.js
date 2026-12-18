@@ -32,27 +32,36 @@ async function getCount(url) {
   }
 }
 
-async function fetchAvatar(userId, retries = 5) {
-  for (let i = 0; i < retries; i++) {
-    try {
-      const res = await axios.get("https://thumbnails.roblox.com/v1/users/avatar", {
-        params: {
-          userIds: userId,
-          size: "420x420",
-          format: "Png",
-          isCircular: false
-        },
-        timeout: 15000
-      });
+// === AMBIL AVATAR: coba full -> bust -> headshot, retry kalau Pending ===
+async function fetchAvatar(userId, retries = 6) {
+  const endpoints = [
+    "https://thumbnails.roblox.com/v1/users/avatar",
+    "https://thumbnails.roblox.com/v1/users/avatar-bust",
+    "https://thumbnails.roblox.com/v1/users/avatar-headshot"
+  ];
 
-      const data = res.data.data?.[0];
-      if (data && data.state === "Completed" && data.imageUrl) {
-        return data.imageUrl;
+  for (let attempt = 0; attempt < retries; attempt++) {
+    for (const url of endpoints) {
+      try {
+        const res = await axios.get(url, {
+          params: {
+            userIds: userId,
+            size: "420x420",
+            format: "Png",
+            isCircular: false
+          },
+          timeout: 15000
+        });
+
+        const data = res.data.data?.[0];
+        if (data && data.state === "Completed" && data.imageUrl) {
+          return data.imageUrl;
+        }
+      } catch {
+        // lanjut endpoint berikutnya
       }
-      await new Promise(r => setTimeout(r, 1500));
-    } catch {
-      await new Promise(r => setTimeout(r, 1000));
     }
+    await new Promise(r => setTimeout(r, 1500));
   }
   return null;
 }
@@ -192,8 +201,6 @@ client.on("messageCreate", async (message) => {
 
       if (user.avatar) {
         embed.setImage(user.avatar);
-      } else {
-        embed.setThumbnail(`https://www.roblox.com/headshot-thumbnail/image?userId=${user.userId}&width=420&height=420&format=png`);
       }
 
       await loading.edit({ content: "", embeds: [embed] });
