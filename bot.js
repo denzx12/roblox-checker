@@ -201,11 +201,8 @@ client.on("messageCreate", async (message) => {
       }
 
       let availableList = [];
-      const totalBatches = Math.ceil(usernames.length / 10);
-      const delayPerBatch = 1500; // 1.5 detik
-      const estimatedSeconds = totalBatches * (delayPerBatch / 1000); 
       
-      await loading.edit(`⏳ **Memproses ${usernames.length} username Roblox...**\nEstimasi waktu: **±${Math.ceil(estimatedSeconds)} detik**\n*(Ketik \`!stop\` untuk membatalkan)*`);
+      await loading.edit(`⏳ **Memproses ${usernames.length} username Roblox...**\n*(Ketik \`!stop\` untuk membatalkan)*`);
 
       for (let i = 0; i < usernames.length; i += 10) {
         // CEK APAKAH USER UDAH KETIK !STOP
@@ -230,12 +227,13 @@ client.on("messageCreate", async (message) => {
             }
           }
         } catch (err) {
+          // Kalau kena rate limit (429), tetap tunggu sebentar biar bisa retry
           if (err.response && err.response.status === 429) {
              await new Promise(r => setTimeout(r, 5000)); 
              i -= 10; 
           }
         }
-        await new Promise(r => setTimeout(r, delayPerBatch)); 
+        // ❌ DELAY DIHAPUS — tidak ada jeda lagi antar batch
       }
 
       // Kalau selesai normal, hapus dari daftar aktif
