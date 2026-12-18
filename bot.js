@@ -1,12 +1,4 @@
-const {
-  Client,
-  GatewayIntentBits,
-  EmbedBuilder,
-  Collection,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle
-} = require("discord.js");
+const { Client, GatewayIntentBits, EmbedBuilder, Collection } = require("discord.js");
 const axios = require("axios");
 
 const TOKEN = process.env.TOKEN;
@@ -32,14 +24,6 @@ function formatNumber(num) {
   return num.toLocaleString("id-ID");
 }
 
-function makeProgressBar(current, total, size = 20) {
-  const ratio = total > 0 ? current / total : 0;
-  const filled = Math.round(ratio * size);
-  const bar = "█".repeat(filled) + "░".repeat(size - filled);
-  const pct = Math.floor(ratio * 100);
-  return `\`[${bar}]\` **${pct}%** • \`${current}/${total}\``;
-}
-
 async function getCount(url) {
   try {
     const response = await axios.get(url, { timeout: 15000 });
@@ -49,46 +33,7 @@ async function getCount(url) {
   }
 }
 
-// === DOWNLOAD FILE TXT: coba native fetch -> fallback axios (proxyURL & url) ===
-async function downloadTextFile(attachment) {
-  const urls = [attachment.proxyURL, attachment.url].filter(Boolean);
-  const headers = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Accept": "text/plain,*/*"
-  };
-
-  let lastErr = null;
-
-  // 1) Coba native fetch
-  for (const url of urls) {
-    try {
-      const res = await fetch(url, { headers });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      return buf.toString("utf8").replace(/^\uFEFF/, "");
-    } catch (e) {
-      lastErr = e;
-    }
-  }
-
-  // 2) Fallback axios
-  for (const url of urls) {
-    try {
-      const res = await axios.get(url, {
-        responseType: "arraybuffer",
-        headers,
-        timeout: 15000
-      });
-      const buf = Buffer.isBuffer(res.data) ? res.data : Buffer.from(res.data);
-      return buf.toString("utf8").replace(/^\uFEFF/, "");
-    } catch (e) {
-      lastErr = e;
-    }
-  }
-
-  throw new Error(`Gagal download file attachment: ${lastErr?.message || "unknown"}`);
-}
-
+// === AMBIL AVATAR: coba full -> bust -> headshot, retry kalau Pending ===
 async function fetchAvatar(userId, retries = 6) {
   const endpoints = [
     "https://thumbnails.roblox.com/v1/users/avatar",
@@ -113,13 +58,16 @@ async function fetchAvatar(userId, retries = 6) {
         if (data && data.state === "Completed" && data.imageUrl) {
           return data.imageUrl;
         }
-      } catch {}
+      } catch {
+        // lanjut endpoint berikutnya
+      }
     }
     await new Promise(r => setTimeout(r, 1500));
   }
   return null;
 }
 
+// === VERSI LENGKAP (untuk !cek) ===
 async function checkRobloxFull(username) {
   const lookup = await axios.post("https://users.roblox.com/v1/usernames/users", {
     usernames: [username],
@@ -158,6 +106,7 @@ async function checkRobloxFull(username) {
   };
 }
 
+// === VERSI RINGKAS (untuk !bulk - avatar saja) ===
 async function checkRobloxAvatarOnly(username) {
   const lookup = await axios.post("https://users.roblox.com/v1/usernames/users", {
     usernames: [username],
@@ -178,28 +127,36 @@ async function checkRobloxAvatarOnly(username) {
   };
 }
 
+// === DOWNLOAD FILE TXT dari attachment Discord ===
+async function downloadTextFile(attachment) {
+  const urls = [attachment.proxyURL, attachment.url].filter(Boolean);
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (compatible; RobloxCheckerBot/1.0)"
+  };
+
+  let lastErr = null;
+
+  for (const url of urls) {
+    try {
+      const res = await axios.get(url, {
+        responseType: "arraybuffer",
+        headers,
+        timeout: 15000
+      });
+      const buf = Buffer.isBuffer(res.data) ? res.data : Buffer.from(res.data);
+      return buf.toString("utf8").replace(/^\uFEFF/, "");
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+
+  throw new Error(`Gagal download file attachment: ${lastErr?.message || "unknown"}`);
+}
+
 client.once("ready", () => {
   console.log(`Logged in as ${client.user.tag}`);
   console.log(`TARGET_CHANNEL_ID: ${TARGET_CHANNEL_ID}`);
   console.log(`ALLOWED_GUILD: ${ALLOWED_GUILD || "(semua server)"}`);
-});
-
-client.on("interactionCreate", async (interaction) => {
-  if (!interaction.isButton()) return;
-  if (!interaction.customId.startsWith("stop_bulk_")) return;
-
-  const userId = interaction.customId.replace("stop_bulk_", "");
-
-  if (interaction.user.id !== userId) {
-    return interaction.reply({ content: "❌ Tombol ini bukan punya lu!", ephemeral: true });
-  }
-
-  if (!activeJobs.has(userId)) {
-    return interaction.reply({ content: "❌ Tidak ada proses `!bulk` yang sedang berjalan.", ephemeral: true });
-  }
-
-  activeJobs.delete(userId);
-  await interaction.reply({ content: "🛑 **Sinyal stop diterima!** Bot akan berhenti dalam beberapa detik.", ephemeral: true });
 });
 
 client.on("messageCreate", async (message) => {
@@ -232,6 +189,9 @@ client.on("messageCreate", async (message) => {
     setTimeout(() => cooldowns.delete(message.author.id), COOLDOWN_TIME);
   }
 
+  // ==========================================
+  // 1. !CEK - LENGKAP
+  // ==========================================
   if (command === "cek") {
     const username = args[0];
     if (!username) return message.reply("❌ Masukkan username Roblox!\nContoh: `!cek haz3mn`");
@@ -274,14 +234,18 @@ client.on("messageCreate", async (message) => {
       await loading.edit({ content: "", embeds: [embed] });
 
     } catch (error) {
-      console.error("=== ROBLOX CHECKER ERROR ===", error);
-      await loading.edit(`❌ Gagal mengambil data.\n\`${error.message || error}\``);
+      console.error("=== ROBLOX CHECKER ERROR ===");
+      console.error(error);
+      await loading.edit(`❌ Gagal mengambil data.\n\`${error.message}\``);
     }
   }
 
+  // ==========================================
+  // 2. !BULK - HANYA AVATAR (tanpa progress bar, tanpa tombol)
+  // ==========================================
   if (command === "bulk") {
     if (activeJobs.has(message.author.id)) {
-      return message.reply("⚠️ Lu masih punya proses `!bulk` yang jalan. Klik tombol **Stop** atau ketik `!stop` dulu.");
+      return message.reply("⚠️ Lu masih punya proses `!bulk` yang jalan. Ketik `!stop` dulu kalau mau batalin.");
     }
 
     let attachment = message.attachments.first();
@@ -294,23 +258,11 @@ client.on("messageCreate", async (message) => {
       return message.reply("❌ Kirim file `.txt` bareng command ini (atau reply pesan yang ada file `.txt`-nya)!\nContoh: Ketik `!bulk` sambil nge-attach file `usernames.txt`.");
     }
 
-    const stopButton = new ButtonBuilder()
-      .setCustomId(`stop_bulk_${message.author.id}`)
-      .setLabel("Stop")
-      .setEmoji("🛑")
-      .setStyle(ButtonStyle.Danger);
-
-    const row = new ActionRowBuilder().addComponents(stopButton);
-
-    const loading = await message.reply({
-      content: "✅ **File diterima!** Bot sedang mengecek avatar Roblox di latar belakang. Klik tombol **Stop** untuk membatalkan.",
-      components: [row]
-    });
+    const loading = await message.reply("✅ **File diterima!** Bot sedang mengecek avatar Roblox di latar belakang. Ketik `!stop` untuk membatalkan.");
 
     try {
       activeJobs.set(message.author.id, true);
 
-      // 1) Download file dengan fallback
       const textContent = await downloadTextFile(attachment);
 
       let usernames = textContent
@@ -324,10 +276,7 @@ client.on("messageCreate", async (message) => {
 
       if (usernames.length === 0) {
         activeJobs.delete(message.author.id);
-        return loading.edit({
-          content: "❌ File `.txt` kosong atau formatnya salah. Pastikan 1 username per baris.",
-          components: []
-        });
+        return loading.edit("❌ File `.txt` kosong atau formatnya salah. Pastikan 1 username per baris.");
       }
 
       if (usernames.length > 1000) {
@@ -335,43 +284,20 @@ client.on("messageCreate", async (message) => {
         message.channel.send("⚠️ *File lu lebih dari 1000 nama. Bot hanya akan mengecek 1000 nama pertama agar tidak crash.*");
       }
 
-      // 2) Fetch channel target dengan error jelas
-      let targetChannel;
-      try {
-        targetChannel = await client.channels.fetch(TARGET_CHANNEL_ID);
-      } catch (e) {
+      const targetChannel = await client.channels.fetch(TARGET_CHANNEL_ID);
+      if (!targetChannel) {
         activeJobs.delete(message.author.id);
-        return loading.edit({
-          content: `❌ Gagal fetch channel target (\`${TARGET_CHANNEL_ID}\`).\nDetail: \`${e.message}\`\nCek ID channel & pastikan bot udah ada di channel itu.`,
-          components: []
-        });
+        return loading.edit("❌ Gagal mengirim hasil. Channel tujuan tidak ditemukan.");
       }
 
-      if (!targetChannel || !targetChannel.isTextBased()) {
-        activeJobs.delete(message.author.id);
-        return loading.edit({
-          content: `❌ Channel target (\`${TARGET_CHANNEL_ID}\`) bukan text channel atau tidak ditemukan.`,
-          components: []
-        });
-      }
-
-      await loading.edit({
-        content: `${makeProgressBar(0, usernames.length)}\n⏳ **Memproses ${usernames.length} username...**`,
-        components: [row]
-      });
+      await loading.edit(`⏳ **Memproses ${usernames.length} username Roblox...**\n*(Ketik \`!stop\` untuk membatalkan)*`);
 
       let sent = 0;
       let notFound = 0;
-      let lastProgressUpdate = 0;
-      const PROGRESS_INTERVAL = 2500;
 
       for (let i = 0; i < usernames.length; i++) {
         if (!activeJobs.has(message.author.id)) {
-          await loading.edit({
-            content: `🛑 **Proses dibatalkan!** Berhenti di \`${i}/${usernames.length}\` username.\n${makeProgressBar(i, usernames.length)}`,
-            components: []
-          }).catch(() => {});
-          return;
+          return loading.edit(`🛑 **Proses dibatalkan oleh user!** Bot berhenti di nama ke-${i}.`);
         }
 
         const name = usernames[i];
@@ -380,27 +306,29 @@ client.on("messageCreate", async (message) => {
           const user = await checkRobloxAvatarOnly(name);
           if (!user) {
             notFound++;
-          } else {
-            const embed = new EmbedBuilder()
-              .setColor(0x5865f2)
-              .setAuthor({
-                name: user.displayName,
-                iconURL: user.avatar || undefined,
-                url: `https://www.roblox.com/users/${user.userId}/profile`
-              })
-              .setTitle(`@${user.username}`)
-              .setURL(`https://www.roblox.com/users/${user.userId}/profile`)
-              .setDescription(`**User ID:** \`${user.userId}\``)
-              .setFooter({ text: `Roblox User ID: ${user.userId}` })
-              .setTimestamp();
-
-            if (user.avatar) embed.setImage(user.avatar);
-
-            await targetChannel.send({ embeds: [embed] });
-            sent++;
-
-            await new Promise(r => setTimeout(r, 700));
+            continue;
           }
+
+          const embed = new EmbedBuilder()
+            .setColor(0x5865f2)
+            .setAuthor({
+              name: user.displayName,
+              iconURL: user.avatar || undefined,
+              url: `https://www.roblox.com/users/${user.userId}/profile`
+            })
+            .setTitle(`@${user.username}`)
+            .setURL(`https://www.roblox.com/users/${user.userId}/profile`)
+            .setDescription(`**User ID:** \`${user.userId}\``)
+            .setFooter({ text: `Roblox User ID: ${user.userId}` })
+            .setTimestamp();
+
+          if (user.avatar) embed.setImage(user.avatar);
+
+          await targetChannel.send({ embeds: [embed] });
+          sent++;
+
+          await new Promise(r => setTimeout(r, 700));
+
         } catch (err) {
           if (err.response && err.response.status === 429) {
             const retryAfter = err.response.headers?.["retry-after"] || 3;
@@ -410,29 +338,16 @@ client.on("messageCreate", async (message) => {
           }
           console.warn(`[BULK] Gagal proses ${name}:`, err.message);
         }
-
-        if (Date.now() - lastProgressUpdate >= PROGRESS_INTERVAL || i === usernames.length - 1) {
-          lastProgressUpdate = Date.now();
-          await loading.edit({
-            content: `${makeProgressBar(i + 1, usernames.length)}\n⏳ **Memproses...** • ✅ \`${sent}\` terkirim • ❌ \`${notFound}\` tidak ditemukan`,
-            components: [row]
-          }).catch(() => {});
-        }
       }
 
       activeJobs.delete(message.author.id);
-      await loading.edit({
-        content: `✅ **Pengecekan selesai!**\n${makeProgressBar(usernames.length, usernames.length)}\n📤 **${sent}** avatar terkirim, **${notFound}** username tidak ditemukan.`,
-        components: []
-      }).catch(() => {});
+      await loading.edit(`✅ Pengecekan selesai! **${sent} avatar** terkirim ke channel target. (${notFound} username tidak ditemukan)`);
 
     } catch (error) {
       activeJobs.delete(message.author.id);
-      console.error("=== BULK ROBLOX ERROR ===", error);
-      await loading.edit({
-        content: `❌ **Gagal mengecek file!**\nDetail: \`${error.message || error}\``,
-        components: []
-      }).catch(() => {});
+      console.error("=== BULK ROBLOX ERROR ===");
+      console.error(error);
+      await loading.edit(`❌ Gagal mengecek file.\nDetail: \`${error.message}\``);
     }
   }
 });
