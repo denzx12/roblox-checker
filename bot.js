@@ -4,7 +4,9 @@ const axios = require("axios");
 const TOKEN = process.env.TOKEN;
 const PREFIX = "!";
 
-const TARGET_CHANNEL_ID = (process.env.TARGET_CHANNEL_ID || "1580444780251447407").trim();
+// Kalau TARGET_CHANNEL_ID di Railway diisi, kirim ke situ.
+// Kalau dikosongin, bot kirim ke channel yang sama tempat !bulk diketik.
+const TARGET_CHANNEL_ID = process.env.TARGET_CHANNEL_ID ? process.env.TARGET_CHANNEL_ID.trim() : null;
 const ALLOWED_GUILD = process.env.ALLOWED_GUILD ? process.env.ALLOWED_GUILD.trim() : null;
 
 const cooldowns = new Collection();
@@ -33,7 +35,7 @@ async function getCount(url) {
   }
 }
 
-// === AMBIL AVATAR: coba full -> bust -> headshot, retry kalau Pending ===
+// === AMBIL AVATAR: full -> bust -> headshot, retry kalau Pending ===
 async function fetchAvatar(userId, retries = 6) {
   const endpoints = [
     "https://thumbnails.roblox.com/v1/users/avatar",
@@ -58,16 +60,13 @@ async function fetchAvatar(userId, retries = 6) {
         if (data && data.state === "Completed" && data.imageUrl) {
           return data.imageUrl;
         }
-      } catch {
-        // lanjut endpoint berikutnya
-      }
+      } catch {}
     }
     await new Promise(r => setTimeout(r, 1500));
   }
   return null;
 }
 
-// === VERSI LENGKAP (untuk !cek) ===
 async function checkRobloxFull(username) {
   const lookup = await axios.post("https://users.roblox.com/v1/usernames/users", {
     usernames: [username],
@@ -106,7 +105,6 @@ async function checkRobloxFull(username) {
   };
 }
 
-// === VERSI RINGKAS (untuk !bulk - avatar saja) ===
 async function checkRobloxAvatarOnly(username) {
   const lookup = await axios.post("https://users.roblox.com/v1/usernames/users", {
     usernames: [username],
@@ -127,7 +125,7 @@ async function checkRobloxAvatarOnly(username) {
   };
 }
 
-// === DOWNLOAD FILE TXT dari attachment Discord ===
+// === DOWNLOAD FILE TXT DARI ATTACHMENT DISCORD ===
 async function downloadTextFile(attachment) {
   const urls = [attachment.proxyURL, attachment.url].filter(Boolean);
   const headers = {
@@ -155,7 +153,7 @@ async function downloadTextFile(attachment) {
 
 client.once("ready", () => {
   console.log(`Logged in as ${client.user.tag}`);
-  console.log(`TARGET_CHANNEL_ID: ${TARGET_CHANNEL_ID}`);
+  console.log(`TARGET_CHANNEL_ID: ${TARGET_CHANNEL_ID || "(pakai channel tempat command diketik)"}`);
   console.log(`ALLOWED_GUILD: ${ALLOWED_GUILD || "(semua server)"}`);
 });
 
@@ -190,7 +188,7 @@ client.on("messageCreate", async (message) => {
   }
 
   // ==========================================
-  // 1. !CEK - LENGKAP
+  // 1. !CEK
   // ==========================================
   if (command === "cek") {
     const username = args[0];
@@ -241,7 +239,7 @@ client.on("messageCreate", async (message) => {
   }
 
   // ==========================================
-  // 2. !BULK - HANYA AVATAR (tanpa progress bar, tanpa tombol)
+  // 2. !BULK - HANYA AVATAR, PAKAI !stop
   // ==========================================
   if (command === "bulk") {
     if (activeJobs.has(message.author.id)) {
@@ -284,10 +282,28 @@ client.on("messageCreate", async (message) => {
         message.channel.send("⚠️ *File lu lebih dari 1000 nama. Bot hanya akan mengecek 1000 nama pertama agar tidak crash.*");
       }
 
-      const targetChannel = await client.channels.fetch(TARGET_CHANNEL_ID);
-      if (!targetChannel) {
+      // Tentukan channel tujuan
+      let targetChannel = message.channel;
+      if (TARGET_CHANNEL_ID) {
+        try {
+          targetChannel = await client.channels.fetch(TARGET_CHANNEL_ID);
+        } catch (err) {
+          activeJobs.delete(message.author.id);
+          if (err.code === 50001) {
+            return loading.edit(
+              `❌ **Bot belum punya akses ke channel target** (\`${TARGET_CHANNEL_ID}\`).\n\n` +
+              `**Solusi:**\n` +
+              `• Invite bot ke server channel itu, lalu kasih izin **View Channel**, **Send Messages**, **Embed Links**.\n` +
+              `• Atau kosongkan \`TARGET_CHANNEL_ID\` di Railway biar hasil dikirim ke channel ini aja.`
+            );
+          }
+          return loading.edit(`❌ Gagal fetch channel target.\nDetail: \`${err.message}\``);
+        }
+      }
+
+      if (!targetChannel || !targetChannel.isTextBased()) {
         activeJobs.delete(message.author.id);
-        return loading.edit("❌ Gagal mengirim hasil. Channel tujuan tidak ditemukan.");
+        return loading.edit("❌ Channel tujuan tidak valid atau bukan text channel.");
       }
 
       await loading.edit(`⏳ **Memproses ${usernames.length} username Roblox...**\n*(Ketik \`!stop\` untuk membatalkan)*`);
