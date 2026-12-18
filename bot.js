@@ -12,8 +12,8 @@ const axios = require("axios");
 const TOKEN = process.env.TOKEN;
 const PREFIX = "!";
 
-const TARGET_CHANNEL_ID = process.env.TARGET_CHANNEL_ID || "1580444780251447407";
-const ALLOWED_GUILD = process.env.ALLOWED_GUILD || null;
+const TARGET_CHANNEL_ID = (process.env.TARGET_CHANNEL_ID || "1580444780251447407").trim();
+const ALLOWED_GUILD = process.env.ALLOWED_GUILD ? process.env.ALLOWED_GUILD.trim() : null;
 
 const cooldowns = new Collection();
 const COOLDOWN_TIME = 15000;
@@ -47,6 +47,46 @@ async function getCount(url) {
   } catch {
     return null;
   }
+}
+
+// === DOWNLOAD FILE TXT: coba native fetch -> fallback axios (proxyURL & url) ===
+async function downloadTextFile(attachment) {
+  const urls = [attachment.proxyURL, attachment.url].filter(Boolean);
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "text/plain,*/*"
+  };
+
+  let lastErr = null;
+
+  // 1) Coba native fetch
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { headers });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      return buf.toString("utf8").replace(/^\uFEFF/, "");
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+
+  // 2) Fallback axios
+  for (const url of urls) {
+    try {
+      const res = await axios.get(url, {
+        responseType: "arraybuffer",
+        headers,
+        timeout: 15000
+      });
+      const buf = Buffer.isBuffer(res.data) ? res.data : Buffer.from(res.data);
+      return buf.toString("utf8").replace(/^\uFEFF/, "");
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+
+  throw new Error(`Gagal download file attachment: ${lastErr?.message || "unknown"}`);
 }
 
 async function fetchAvatar(userId, retries = 6) {
@@ -234,9 +274,8 @@ client.on("messageCreate", async (message) => {
       await loading.edit({ content: "", embeds: [embed] });
 
     } catch (error) {
-      console.error("=== ROBLOX CHECKER ERROR ===");
-      console.error(error);
-      await loading.edit("❌ Gagal mengambil data. Coba lagi nanti.");
+      console.error("=== ROBLOX CHECKER ERROR ===", error);
+      await loading.edit(`❌ Gagal mengambil data.\n\`${error.message || error}\``);
     }
   }
 
@@ -271,17 +310,8 @@ client.on("messageCreate", async (message) => {
     try {
       activeJobs.set(message.author.id, true);
 
-      // === FIX DOWNLOAD ATTACHMENT ===
-      const response = await axios.get(attachment.url, {
-        responseType: "arraybuffer",
-        headers: {
-          "User-Agent": "Mozilla/5.0 (compatible; RobloxCheckerBot/1.0)"
-        },
-        timeout: 15000
-      });
-
-      let textContent = Buffer.from(response.data).toString("utf8");
-      textContent = textContent.replace(/^\uFEFF/, ""); // buang BOM kalau ada
+      // 1) Download file dengan fallback
+      const textContent = await downloadTextFile(attachment);
 
       let usernames = textContent
         .split(/\r?\n/)
@@ -305,11 +335,22 @@ client.on("messageCreate", async (message) => {
         message.channel.send("⚠️ *File lu lebih dari 1000 nama. Bot hanya akan mengecek 1000 nama pertama agar tidak crash.*");
       }
 
-      const targetChannel = await client.channels.fetch(TARGET_CHANNEL_ID);
-      if (!targetChannel) {
+      // 2) Fetch channel target dengan error jelas
+      let targetChannel;
+      try {
+        targetChannel = await client.channels.fetch(TARGET_CHANNEL_ID);
+      } catch (e) {
         activeJobs.delete(message.author.id);
         return loading.edit({
-          content: "❌ Gagal mengirim hasil. Channel tujuan tidak ditemukan.",
+          content: `❌ Gagal fetch channel target (\`${TARGET_CHANNEL_ID}\`).\nDetail: \`${e.message}\`\nCek ID channel & pastikan bot udah ada di channel itu.`,
+          components: []
+        });
+      }
+
+      if (!targetChannel || !targetChannel.isTextBased()) {
+        activeJobs.delete(message.author.id);
+        return loading.edit({
+          content: `❌ Channel target (\`${TARGET_CHANNEL_ID}\`) bukan text channel atau tidak ditemukan.`,
           components: []
         });
       }
@@ -387,10 +428,9 @@ client.on("messageCreate", async (message) => {
 
     } catch (error) {
       activeJobs.delete(message.author.id);
-      console.error("=== BULK ROBLOX ERROR ===");
-      console.error(error);
+      console.error("=== BULK ROBLOX ERROR ===", error);
       await loading.edit({
-        content: "❌ Gagal mengecek file. Pastikan format isinya 1 username per baris.",
+        content: `❌ **Gagal mengecek file!**\nDetail: \`${error.message || error}\``,
         components: []
       }).catch(() => {});
     }
