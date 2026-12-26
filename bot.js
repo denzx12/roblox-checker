@@ -93,10 +93,9 @@ async function fetchAvatar(userId, retries = 6) {
   return null;
 }
 
-// AMBIL ITEM YANG SEDANG DIPAKAI AVATAR (DIPERBAIKI)
+// AMBIL ITEM YANG SEDANG DIPAKAI AVATAR (FIXED)
 async function getAvatarItems(userId) {
   try {
-    // Endpoint yang lebih stabil untuk item yang sedang dipakai
     const wearingRes = await axios.get(
       `https://avatar.roblox.com/v1/users/${userId}/currently-wearing`,
       { timeout: 15000 }
@@ -106,7 +105,6 @@ async function getAvatarItems(userId) {
 
     if (!assetIds.length) return [];
 
-    // Batasi jumlah item agar request tidak berlebihan
     const limitedIds = assetIds.slice(0, 20);
 
     const results = await Promise.all(
@@ -114,28 +112,37 @@ async function getAvatarItems(userId) {
         try {
           const detail = await axios.get(
             `https://catalog.roblox.com/v1/catalog/items/${assetId}/details`,
-            { timeout: 12000 }
+            {
+              params: { itemType: "asset" },
+              timeout: 12000
+            }
           );
 
           const data = detail.data;
 
           const price =
-            typeof data.lowestPrice === "number"
+            typeof data.lowestPrice === "number" && data.lowestPrice > 0
               ? data.lowestPrice
               : typeof data.price === "number"
                 ? data.price
-                : typeof data.priceInRobux === "number"
-                  ? data.priceInRobux
+                : typeof data.lowestResalePrice === "number" &&
+                    data.lowestResalePrice > 0
+                  ? data.lowestResalePrice
                   : null;
 
           let status = "Harga tidak tersedia";
 
-          if (price === 0) {
+          if (data.priceStatus === "Free" || price === 0) {
             status = "FREE";
           } else if (price !== null) {
             status = `R$ ${formatNumber(price)}`;
-          } else if (data.isOffSale === true) {
+          } else if (
+            data.isOffSale === true ||
+            data.priceStatus === "OffSale"
+          ) {
             status = "OFF SALE";
+          } else if (data.priceStatus === "NoResellers") {
+            status = "NO RESELLERS";
           }
 
           return {
