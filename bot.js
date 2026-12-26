@@ -48,50 +48,6 @@ function makeProgressBar(current, total, size = 20) {
   return `\`[${bar}]\` **${pct}%** • \`${current}/${total}\``;
 }
 
-// PECAH ARRAY JADI BATCH KECIL
-function chunkArray(arr, size) {
-  const chunks = [];
-  for (let i = 0; i < arr.length; i += size) {
-    chunks.push(arr.slice(i, i + size));
-  }
-  return chunks;
-}
-
-// =====================================================================
-// CSRF TOKEN HANDLING
-// Hampir semua endpoint POST Roblox (termasuk catalog items/details)
-// WAJIB ada header x-csrf-token, walau tanpa login/cookie sekalipun.
-// Request pertama tanpa token akan selalu kena 403, tapi response 403
-// itu nyertain token yang valid lewat header "x-csrf-token". Jadi:
-// coba request -> kalau 403 dan ada token di header -> simpan token ->
-// retry sekali pakai token itu. Token dicache supaya request berikutnya
-// nggak perlu bolak-balik lagi, kecuali token-nya expired/rotate (nanti
-// bakal 403 lagi dan otomatis di-refresh).
-// =====================================================================
-let cachedCsrfToken = null;
-
-async function postRoblox(url, data, timeout = 15000) {
-  const headers = {};
-  if (cachedCsrfToken) headers["x-csrf-token"] = cachedCsrfToken;
-
-  try {
-    return await axios.post(url, data, { timeout, headers });
-  } catch (error) {
-    const freshToken = error.response?.headers?.["x-csrf-token"];
-
-    if (error.response?.status === 403 && freshToken) {
-      cachedCsrfToken = freshToken;
-
-      return axios.post(url, data, {
-        timeout,
-        headers: { "x-csrf-token": cachedCsrfToken }
-      });
-    }
-
-    throw error;
-  }
-}
-
 // AMBIL JUMLAH FOLLOWERS / FOLLOWING / FRIENDS
 async function getCount(url) {
   try {
@@ -137,149 +93,74 @@ async function fetchAvatar(userId, retries = 6) {
   return null;
 }
 
-// NENTUIN HARGA + STATUS DARI SATU OBJEK ITEM CATALOG
-function resolveItemPriceStatus(data) {
-  const price =
-    typeof data.lowestPrice === "number" && data.lowestPrice > 0
-      ? data.lowestPrice
-      : typeof data.price === "number" && data.price > 0
-        ? data.price
-        : typeof data.lowestResalePrice === "number" &&
-            data.lowestResalePrice > 0
-          ? data.lowestResalePrice
-          : data.price === 0
-            ? 0
-            : null;
-
-  const priceStatus = String(data.priceStatus || "");
-
-  let status = "Tidak di Katalog / Default";
-
-  if (priceStatus === "Free" || price === 0) {
-    status = "FREE";
-  } else if (price !== null) {
-    status = `R$ ${formatNumber(price)}`;
-  } else if (priceStatus === "OffSale") {
-    status = "OFF SALE";
-  } else if (priceStatus === "NoResellers") {
-    status = "NO RESELLERS";
-  } else if (
-    Array.isArray(data.itemRestrictions) &&
-    data.itemRestrictions.includes("Limited")
-  ) {
-    status = "NO RESELLERS";
-  }
-
-  return { price, status };
-}
-
-// AMBIL ITEM YANG SEDANG DIPAKAI AVATAR (BATCH + CSRF + FALLBACK)
+// AMBIL ITEM YANG SEDANG DIPAKAI AVATAR
 async function getAvatarItems(userId) {
-  let assetIds = [];
-
-  // 1) currently-wearing
   try {
-    const wearingRes = await axios.get(
-      `https://avatar.roblox.com/v1/users/${userId}/currently-wearing`,
+    const response = await axios.get(
+      `https://avatar.roblox.com/v4/avatar/users/${userId}`,
       { timeout: 15000 }
     );
 
-    assetIds = wearingRes.data.assetIds || [];
-  } catch {}
+    const assets = response.data.assets || [];
 
-  // 2) Fallback v4 kalau kosong
-  if (!assetIds.length) {
-    try {
-      const v4Res = await axios.get(
-        `https://avatar.roblox.com/v4/avatar/users/${userId}`,
-        {
-          params: { selectionTypes: "Avatar" },
-          timeout: 15000
-        }
-      );
+    // Batasi jumlah item agar request tidak berlebihan
+    const limitedAssets = assets.slice(0, 20);
 
-      const assets =
-        v4Res.data?.avatarModel?.assets ||
-        v4Res.data?.assets ||
-        [];
-
-      assetIds = assets.map(a => a.id).filter(Boolean);
-    } catch (err) {
-      console.warn("[AVATAR ITEMS] v4 fallback gagal:", err.message);
-    }
-  }
-
-  if (!assetIds.length) return [];
-
-  const batches = chunkArray(assetIds, 100);
-  const detailMap = new Map();
-
-  for (const batch of batches) {
-    try {
-      const res = await postRoblox(
-        "https://catalog.roblox.com/v1/catalog/items/details",
-        { items: batch.map(id => ({ itemType: "Asset", id })) }
-      );
-
-      for (const item of res.data.data || []) {
-        detailMap.set(item.id, item);
-      }
-    } catch (error) {
-      if (error.response?.status === 429) {
-        const retryAfter = Number(
-          error.response.headers?.["retry-after"] || 2
-        );
-        await new Promise(resolve =>
-          setTimeout(resolve, retryAfter * 1000 + 300)
-        );
-
+    const results = await Promise.all(
+      limitedAssets.map(async asset => {
         try {
-          const retryRes = await postRoblox(
-            "https://catalog.roblox.com/v1/catalog/items/details",
-            { items: batch.map(id => ({ itemType: "Asset", id })) }
+          const detail = await axios.get(
+            `https://catalog.roblox.com/v1/catalog/items/${asset.id}/details`,
+            { timeout: 12000 }
           );
 
-          for (const item of retryRes.data.data || []) {
-            detailMap.set(item.id, item);
+          const data = detail.data;
+
+          const price =
+            typeof data.lowestPrice === "number"
+              ? data.lowestPrice
+              : typeof data.price === "number"
+                ? data.price
+                : typeof data.priceInRobux === "number"
+                  ? data.priceInRobux
+                  : null;
+
+          let status = "Harga tidak tersedia";
+
+          if (price === 0) {
+            status = "FREE";
+          } else if (price !== null) {
+            status = `R$ ${formatNumber(price)}`;
+          } else if (data.isOffSale === true) {
+            status = "OFF SALE";
           }
-        } catch (retryError) {
-          console.warn(
-            "[AVATAR ITEMS] Batch retry gagal:",
-            retryError.response?.status,
-            retryError.message
-          );
+
+          return {
+            id: asset.id,
+            name: data.name || asset.name || `Item ${asset.id}`,
+            price,
+            status
+          };
+        } catch {
+          return {
+            id: asset.id,
+            name: asset.name || `Item ${asset.id}`,
+            price: null,
+            status: "Harga tidak tersedia"
+          };
         }
-      } else {
-        console.warn(
-          "[AVATAR ITEMS] Batch gagal:",
-          error.response?.status,
-          error.message
-        );
-      }
-    }
+      })
+    );
+
+    return results;
+  } catch (error) {
+    console.warn(
+      "[AVATAR ITEMS] Gagal mengambil item:",
+      error.message
+    );
+
+    return [];
   }
-
-  return assetIds.map(id => {
-    const data = detailMap.get(id);
-
-    if (!data) {
-      return {
-        id,
-        name: `Item ${id}`,
-        price: null,
-        status: "Tidak di Katalog / Default"
-      };
-    }
-
-    const { price, status } = resolveItemPriceStatus(data);
-
-    return {
-      id,
-      name: data.name || `Item ${id}`,
-      price,
-      status
-    };
-  });
 }
 
 // VERSI LENGKAP UNTUK !CEK
@@ -348,6 +229,7 @@ async function checkRobloxFull(username) {
 }
 
 // VERSI RINGKAS UNTUK !BULK
+// Tetap hanya mengambil username dan avatar.
 async function checkRobloxAvatarOnly(username) {
   const lookup = await axios.post(
     "https://users.roblox.com/v1/usernames/users",
@@ -577,42 +459,21 @@ client.on("messageCreate", async message => {
           }
         );
 
-      // DAFTAR ITEM AVATAR (RAPI + AMAN 1024 KARAKTER)
+      // DAFTAR ITEM AVATAR
       const items = user.wearingItems || [];
 
       if (items.length > 0) {
-        const lines = items.map((item, idx) => {
-          const safeName = String(item.name || `Item ${item.id}`)
-            .replace(/[\r\n]+/g, " ")
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 55);
+        const itemList = items.slice(0, 12).map(item => {
+          const safeName = String(item.name)
+            .replace(/[\r\n]/g, " ")
+            .slice(0, 70);
 
-          const statusText =
-            item.status === "Tidak di Katalog / Default"
-              ? "`Default / Non-Katalog`"
-              : `\`${item.status}\``;
-
-          return `${idx + 1}. **${safeName}** — ${statusText}\n<https://www.roblox.com/catalog/${item.id}>`;
+          return `• **${safeName}** — ${item.status}\n[Catalog](https://www.roblox.com/catalog/${item.id})`;
         });
-
-        let itemField = "";
-        let shown = 0;
-
-        for (const line of lines) {
-          if ((itemField + line + "\n").length > 980) break;
-          itemField += line + "\n";
-          shown++;
-        }
-
-        if (shown < items.length) {
-          itemField += `\n… dan **${items.length - shown}** item lainnya.`;
-        }
 
         embed.addFields({
           name: `👕 CURRENT AVATAR ITEMS (${items.length})`,
-          value: itemField.trim(),
-          inline: false
+          value: itemList.join("\n").slice(0, 1024)
         });
 
         const knownPrices = items
@@ -626,31 +487,28 @@ client.on("messageCreate", async message => {
           );
 
           embed.addFields({
-            name: "💰 Total Harga Kostum",
+            name: "💰 Total Harga yang Berhasil Dibaca",
             value:
               `**R$ ${formatNumber(total)}**\n` +
-              `Dihitung dari ${knownPrices.length}/${items.length} item yang harganya terbaca.`,
-            inline: false
+              `Dari ${knownPrices.length} item yang memiliki data harga.`
           });
         } else {
           embed.addFields({
-            name: "💰 Total Harga Kostum",
-            value: "Tidak ada item yang harganya berhasil dibaca.",
-            inline: false
+            name: "💰 Total Harga",
+            value: "Data harga item belum tersedia."
           });
         }
 
         embed.addFields({
           name: "ℹ️ Catatan",
           value:
-            "Harga berdasarkan data katalog Roblox. Item default / off sale / no resellers tidak dihitung sebagai harga jual.",
-          inline: false
+            "Harga hanya berdasarkan data katalog yang berhasil dibaca. " +
+            "Bukan estimasi nilai jual akun atau harga resale Limited."
         });
       } else {
         embed.addFields({
           name: "👕 CURRENT AVATAR ITEMS",
-          value: "Item avatar tidak berhasil diambil atau tidak tersedia.",
-          inline: false
+          value: "Item avatar tidak berhasil diambil atau tidak tersedia."
         });
       }
 
@@ -719,11 +577,13 @@ client.on("messageCreate", async message => {
 
       const textContent = await downloadTextFile(attachment);
 
+      // Hanya username publik, bukan password/cookie/IP.
       let usernames = textContent
         .split(/\r?\n/)
         .map(line => line.trim())
         .filter(Boolean);
 
+      // Tolak baris yang mengandung data kredensial.
       if (usernames.some(line => line.includes(":"))) {
         activeJobs.delete(message.author.id);
 
@@ -756,6 +616,7 @@ client.on("messageCreate", async message => {
         );
       }
 
+      // AMBIL CHANNEL TUJUAN
       let targetChannel;
 
       try {
