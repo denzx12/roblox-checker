@@ -48,6 +48,27 @@ function makeProgressBar(current, total, size = 20) {
   return `\`[${bar}]\` **${pct}%** • \`${current}/${total}\``;
 }
 
+// HITUNG UMUR AKUN (TAHUN + BULAN) DARI TANGGAL DIBUAT
+function getAccountAge(createdIso) {
+  const created = new Date(createdIso);
+  const now = new Date();
+
+  let years = now.getFullYear() - created.getFullYear();
+  let months = now.getMonth() - created.getMonth();
+
+  if (now.getDate() < created.getDate()) months--;
+  if (months < 0) {
+    years--;
+    months += 12;
+  }
+
+  const parts = [];
+  if (years > 0) parts.push(`${years} tahun`);
+  if (months > 0 || years === 0) parts.push(`${months} bulan`);
+
+  return parts.join(" ");
+}
+
 // AMBIL JUMLAH FOLLOWERS / FOLLOWING / FRIENDS
 async function getCount(url) {
   try {
@@ -58,42 +79,50 @@ async function getCount(url) {
   }
 }
 
-// AMBIL AVATAR ROBLOX
-async function fetchAvatar(userId, retries = 6) {
-  const endpoints = [
-    "https://thumbnails.roblox.com/v1/users/avatar",
-    "https://thumbnails.roblox.com/v1/users/avatar-bust",
-    "https://thumbnails.roblox.com/v1/users/avatar-headshot"
-  ];
+// AMBIL JUMLAH GROUP YANG DIIKUTI
+async function getGroupCount(userId) {
+  try {
+    const res = await axios.get(
+      `https://groups.roblox.com/v2/users/${userId}/groups/roles`,
+      { timeout: 15000 }
+    );
+    return Array.isArray(res.data.data) ? res.data.data.length : null;
+  } catch {
+    return null;
+  }
+}
 
+// AMBIL GAMBAR THUMBNAIL ROBLOX DARI SATU ENDPOINT SPESIFIK
+async function fetchThumbnail(userId, endpoint, size, retries = 4) {
   for (let attempt = 0; attempt < retries; attempt++) {
-    for (const url of endpoints) {
-      try {
-        const res = await axios.get(url, {
+    try {
+      const res = await axios.get(
+        `https://thumbnails.roblox.com/v1/users/${endpoint}`,
+        {
           params: {
             userIds: userId,
-            size: "420x420",
+            size,
             format: "Png",
             isCircular: false
           },
           timeout: 15000
-        });
-
-        const data = res.data.data?.[0];
-
-        if (data?.state === "Completed" && data.imageUrl) {
-          return data.imageUrl;
         }
-      } catch {}
-    }
+      );
 
-    await new Promise(resolve => setTimeout(resolve, 1500));
+      const data = res.data.data?.[0];
+
+      if (data?.state === "Completed" && data.imageUrl) {
+        return data.imageUrl;
+      }
+    } catch {}
+
+    await new Promise(resolve => setTimeout(resolve, 1200));
   }
 
   return null;
 }
 
-// VERSI LENGKAP UNTUK !CEK (TANPA CEK KOSTUM/HARGA)
+// VERSI LENGKAP UNTUK !CEK
 async function checkRobloxFull(username) {
   const lookup = await axios.post(
     "https://users.roblox.com/v1/usernames/users",
@@ -128,7 +157,7 @@ async function checkRobloxFull(username) {
     ).data;
   }
 
-  const [followers, following, friends] = await Promise.all([
+  const [followers, following, friends, groups] = await Promise.all([
     getCount(
       `https://friends.roblox.com/v1/users/${userId}/followers/count`
     ),
@@ -137,20 +166,28 @@ async function checkRobloxFull(username) {
     ),
     getCount(
       `https://friends.roblox.com/v1/users/${userId}/friends/count`
-    )
+    ),
+    getGroupCount(userId)
   ]);
 
-  const avatar = await fetchAvatar(userId);
+  const [fullAvatar, headshot] = await Promise.all([
+    fetchThumbnail(userId, "avatar", "420x420"),
+    fetchThumbnail(userId, "avatar-headshot", "150x150")
+  ]);
 
   return {
     username: profile.name,
     displayName: profile.displayName,
     userId,
     created: profile.created,
+    isBanned: !!profile.isBanned,
+    hasVerifiedBadge: !!profile.hasVerifiedBadge,
     followers,
     following,
     friends,
-    avatar
+    groups,
+    fullAvatar,
+    headshot
   };
 }
 
@@ -170,7 +207,7 @@ async function checkRobloxAvatarOnly(username) {
   if (!user) return null;
 
   const userId = user.id;
-  const avatar = await fetchAvatar(userId);
+  const avatar = await fetchThumbnail(userId, "avatar", "420x420");
 
   return {
     username: user.name,
@@ -322,11 +359,12 @@ client.on("messageCreate", async message => {
       if (!user) {
         const embed = new EmbedBuilder()
           .setColor(0x2ecc71)
-          .setTitle("ROBLOX PROFILE CHECKER")
+          .setTitle("🔍 ROBLOX PROFILE CHECKER")
           .setDescription(
-            `**${username}**\n\n🟢 **USERNAME AVAILABLE**`
+            `**${username}**\n\n🟢 **USERNAME AVAILABLE**\nUsername ini belum dipakai siapa pun.`
           )
-          .setTimestamp();
+          .setTimestamp()
+          .setFooter({ text: "Roblox Profile Checker" });
 
         return loading.edit({
           content: "",
@@ -334,62 +372,78 @@ client.on("messageCreate", async message => {
         });
       }
 
-      const formattedDate = user.created
-        ? new Date(user.created).toLocaleDateString("id-ID", {
-            day: "numeric",
-            month: "long",
-            year: "numeric"
-          })
-        : "N/A";
+      const createdDate = new Date(user.created);
+      const createdUnix = Math.floor(createdDate.getTime() / 1000);
+      const accountAge = getAccountAge(user.created);
+
+      const nameLine = `**${user.displayName}**${
+        user.hasVerifiedBadge ? " 🛡️" : ""
+      } \`@${user.username}\``;
 
       const embed = new EmbedBuilder()
-        .setColor(0x5865f2)
-        .setTitle("ROBLOX PROFILE CHECKER")
-        .setURL(
-          `https://www.roblox.com/users/${user.userId}/profile`
-        )
+        .setColor(user.isBanned ? 0xe74c3c : 0x5865f2)
+        .setTitle("🔍 ROBLOX PROFILE CHECKER")
+        .setURL(`https://www.roblox.com/users/${user.userId}/profile`)
         .setDescription(
-          `**[${user.displayName}](https://www.roblox.com/users/${user.userId}/profile)**\n🔒 **USERNAME TAKEN**`
+          `${nameLine}\n🔒 **USERNAME TAKEN**` +
+            (user.isBanned
+              ? "\n\n⚠️ **Akun ini sudah di-banned/terminated.**"
+              : "")
         )
         .addFields(
           {
-            name: "Username",
-            value: user.username || "N/A",
+            name: "🆔 User ID",
+            value: `\`${user.userId}\``,
             inline: true
           },
           {
-            name: "User ID",
-            value: String(user.userId),
+            name: "📅 Dibuat",
+            value: `<t:${createdUnix}:D>`,
             inline: true
           },
           {
-            name: "Account Created",
-            value: formattedDate,
+            name: "⏳ Umur Akun",
+            value: accountAge || "< 1 bulan",
             inline: true
           },
           {
             name: "👥 Followers",
-            value: formatNumber(user.followers),
+            value: `**${formatNumber(user.followers)}**`,
             inline: true
           },
           {
             name: "➡️ Following",
-            value: formatNumber(user.following),
+            value: `**${formatNumber(user.following)}**`,
             inline: true
           },
           {
             name: "🤝 Friends",
-            value: formatNumber(user.friends),
+            value: `**${formatNumber(user.friends)}**`,
+            inline: true
+          },
+          {
+            name: "🏷️ Groups",
+            value: `**${formatNumber(user.groups)}**`,
+            inline: true
+          },
+          {
+            name: "🔗 Profil",
+            value: `[Buka di Roblox](https://www.roblox.com/users/${user.userId}/profile)`,
             inline: true
           }
         )
         .setFooter({
-          text: `Roblox User ID: ${user.userId}`
+          text: `Diminta oleh ${message.author.username} • User ID: ${user.userId}`,
+          iconURL: message.author.displayAvatarURL()
         })
         .setTimestamp();
 
-      if (user.avatar) {
-        embed.setImage(user.avatar);
+      if (user.headshot) {
+        embed.setThumbnail(user.headshot);
+      }
+
+      if (user.fullAvatar) {
+        embed.setImage(user.fullAvatar);
       }
 
       await loading.edit({
@@ -561,9 +615,7 @@ client.on("messageCreate", async message => {
               .setURL(
                 `https://www.roblox.com/users/${user.userId}/profile`
               )
-              .setDescription(
-                `**User ID:** \`${user.userId}\``
-              )
+              .setDescription(`**User ID:** \`${user.userId}\``)
               .setFooter({
                 text: `Roblox User ID: ${user.userId}`
               })
