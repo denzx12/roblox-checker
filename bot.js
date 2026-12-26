@@ -57,6 +57,41 @@ function chunkArray(arr, size) {
   return chunks;
 }
 
+// =====================================================================
+// CSRF TOKEN HANDLING
+// Hampir semua endpoint POST Roblox (termasuk catalog items/details)
+// WAJIB ada header x-csrf-token, walau tanpa login/cookie sekalipun.
+// Request pertama tanpa token akan selalu kena 403, tapi response 403
+// itu nyertain token yang valid lewat header "x-csrf-token". Jadi:
+// coba request -> kalau 403 dan ada token di header -> simpan token ->
+// retry sekali pakai token itu. Token dicache supaya request berikutnya
+// nggak perlu bolak-balik lagi, kecuali token-nya expired/rotate (nanti
+// bakal 403 lagi dan otomatis di-refresh).
+// =====================================================================
+let cachedCsrfToken = null;
+
+async function postRoblox(url, data, timeout = 15000) {
+  const headers = {};
+  if (cachedCsrfToken) headers["x-csrf-token"] = cachedCsrfToken;
+
+  try {
+    return await axios.post(url, data, { timeout, headers });
+  } catch (error) {
+    const freshToken = error.response?.headers?.["x-csrf-token"];
+
+    if (error.response?.status === 403 && freshToken) {
+      cachedCsrfToken = freshToken;
+
+      return axios.post(url, data, {
+        timeout,
+        headers: { "x-csrf-token": cachedCsrfToken }
+      });
+    }
+
+    throw error;
+  }
+}
+
 // AMBIL JUMLAH FOLLOWERS / FOLLOWING / FRIENDS
 async function getCount(url) {
   try {
@@ -124,16 +159,9 @@ function resolveItemPriceStatus(data) {
     status = "FREE";
   } else if (price !== null) {
     status = `R$ ${formatNumber(price)}`;
-  } else if (
-    data.isOffSale === true ||
-    priceStatus === "Off Sale" ||
-    priceStatus === "OffSale"
-  ) {
+  } else if (priceStatus === "OffSale") {
     status = "OFF SALE";
-  } else if (
-    priceStatus === "No Resellers" ||
-    priceStatus === "NoResellers"
-  ) {
+  } else if (priceStatus === "NoResellers") {
     status = "NO RESELLERS";
   } else if (
     Array.isArray(data.itemRestrictions) &&
@@ -145,7 +173,7 @@ function resolveItemPriceStatus(data) {
   return { price, status };
 }
 
-// AMBIL ITEM YANG SEDANG DIPAKAI AVATAR (BATCH + FALLBACK)
+// AMBIL ITEM YANG SEDANG DIPAKAI AVATAR (BATCH + CSRF + FALLBACK)
 async function getAvatarItems(userId) {
   let assetIds = [];
 
@@ -188,12 +216,9 @@ async function getAvatarItems(userId) {
 
   for (const batch of batches) {
     try {
-      const res = await axios.post(
+      const res = await postRoblox(
         "https://catalog.roblox.com/v1/catalog/items/details",
-        {
-          items: batch.map(id => ({ itemType: "Asset", id }))
-        },
-        { timeout: 15000 }
+        { items: batch.map(id => ({ itemType: "Asset", id })) }
       );
 
       for (const item of res.data.data || []) {
@@ -209,10 +234,9 @@ async function getAvatarItems(userId) {
         );
 
         try {
-          const retryRes = await axios.post(
+          const retryRes = await postRoblox(
             "https://catalog.roblox.com/v1/catalog/items/details",
-            { items: batch.map(id => ({ itemType: "Asset", id })) },
-            { timeout: 15000 }
+            { items: batch.map(id => ({ itemType: "Asset", id })) }
           );
 
           for (const item of retryRes.data.data || []) {
@@ -221,12 +245,14 @@ async function getAvatarItems(userId) {
         } catch (retryError) {
           console.warn(
             "[AVATAR ITEMS] Batch retry gagal:",
+            retryError.response?.status,
             retryError.message
           );
         }
       } else {
         console.warn(
           "[AVATAR ITEMS] Batch gagal:",
+          error.response?.status,
           error.message
         );
       }
