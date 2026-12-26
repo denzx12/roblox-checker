@@ -8,6 +8,7 @@ const {
   ButtonBuilder,
   ButtonStyle
 } = require("discord.js");
+
 const axios = require("axios");
 
 const TOKEN = process.env.TOKEN;
@@ -15,6 +16,7 @@ const PREFIX = "!";
 
 // Channel khusus hasil !bulk
 const TARGET_CHANNEL_ID = "1576237013957484556";
+
 const ALLOWED_GUILD = process.env.ALLOWED_GUILD
   ? process.env.ALLOWED_GUILD.trim()
   : null;
@@ -31,6 +33,7 @@ const client = new Client({
   ]
 });
 
+// FORMAT ANGKA
 function formatNumber(num) {
   if (typeof num !== "number") return "N/A";
   return num.toLocaleString("id-ID");
@@ -42,13 +45,15 @@ function makeProgressBar(current, total, size = 20) {
   const filled = Math.round(ratio * size);
   const bar = "█".repeat(filled) + "░".repeat(size - filled);
   const pct = Math.floor(ratio * 100);
+
   return `\`[${bar}]\` **${pct}%** • \`${current}/${total}\``;
 }
 
+// AMBIL JUMLAH FOLLOWERS / FOLLOWING / FRIENDS
 async function getCount(url) {
   try {
     const response = await axios.get(url, { timeout: 15000 });
-    return response.data.count || null;
+    return response.data.count ?? null;
   } catch {
     return null;
   }
@@ -77,16 +82,86 @@ async function fetchAvatar(userId, retries = 6) {
 
         const data = res.data.data?.[0];
 
-        if (data && data.state === "Completed" && data.imageUrl) {
+        if (data?.state === "Completed" && data.imageUrl) {
           return data.imageUrl;
         }
       } catch {}
     }
 
-    await new Promise(r => setTimeout(r, 1500));
+    await new Promise(resolve => setTimeout(resolve, 1500));
   }
 
   return null;
+}
+
+// AMBIL ITEM YANG SEDANG DIPAKAI AVATAR
+async function getAvatarItems(userId) {
+  try {
+    const response = await axios.get(
+      `https://avatar.roblox.com/v4/avatar/users/${userId}`,
+      { timeout: 15000 }
+    );
+
+    const assets = response.data.assets || [];
+
+    // Batasi jumlah item agar request tidak berlebihan
+    const limitedAssets = assets.slice(0, 20);
+
+    const results = await Promise.all(
+      limitedAssets.map(async asset => {
+        try {
+          const detail = await axios.get(
+            `https://catalog.roblox.com/v1/catalog/items/${asset.id}/details`,
+            { timeout: 12000 }
+          );
+
+          const data = detail.data;
+
+          const price =
+            typeof data.lowestPrice === "number"
+              ? data.lowestPrice
+              : typeof data.price === "number"
+                ? data.price
+                : typeof data.priceInRobux === "number"
+                  ? data.priceInRobux
+                  : null;
+
+          let status = "Harga tidak tersedia";
+
+          if (price === 0) {
+            status = "FREE";
+          } else if (price !== null) {
+            status = `R$ ${formatNumber(price)}`;
+          } else if (data.isOffSale === true) {
+            status = "OFF SALE";
+          }
+
+          return {
+            id: asset.id,
+            name: data.name || asset.name || `Item ${asset.id}`,
+            price,
+            status
+          };
+        } catch {
+          return {
+            id: asset.id,
+            name: asset.name || `Item ${asset.id}`,
+            price: null,
+            status: "Harga tidak tersedia"
+          };
+        }
+      })
+    );
+
+    return results;
+  } catch (error) {
+    console.warn(
+      "[AVATAR ITEMS] Gagal mengambil item:",
+      error.message
+    );
+
+    return [];
+  }
 }
 
 // VERSI LENGKAP UNTUK !CEK
@@ -101,6 +176,7 @@ async function checkRobloxFull(username) {
   );
 
   const user = lookup.data.data?.[0];
+
   if (!user) return null;
 
   const userId = user.id;
@@ -124,12 +200,21 @@ async function checkRobloxFull(username) {
   }
 
   const [followers, following, friends] = await Promise.all([
-    getCount(`https://friends.roblox.com/v1/users/${userId}/followers/count`),
-    getCount(`https://friends.roblox.com/v1/users/${userId}/followings/count`),
-    getCount(`https://friends.roblox.com/v1/users/${userId}/friends/count`)
+    getCount(
+      `https://friends.roblox.com/v1/users/${userId}/followers/count`
+    ),
+    getCount(
+      `https://friends.roblox.com/v1/users/${userId}/followings/count`
+    ),
+    getCount(
+      `https://friends.roblox.com/v1/users/${userId}/friends/count`
+    )
   ]);
 
-  const avatar = await fetchAvatar(userId);
+  const [avatar, wearingItems] = await Promise.all([
+    fetchAvatar(userId),
+    getAvatarItems(userId)
+  ]);
 
   return {
     username: profile.name,
@@ -139,11 +224,13 @@ async function checkRobloxFull(username) {
     followers,
     following,
     friends,
-    avatar
+    avatar,
+    wearingItems
   };
 }
 
 // VERSI RINGKAS UNTUK !BULK
+// Tetap hanya mengambil username dan avatar.
 async function checkRobloxAvatarOnly(username) {
   const lookup = await axios.post(
     "https://users.roblox.com/v1/usernames/users",
@@ -155,6 +242,7 @@ async function checkRobloxAvatarOnly(username) {
   );
 
   const user = lookup.data.data?.[0];
+
   if (!user) return null;
 
   const userId = user.id;
@@ -191,8 +279,8 @@ async function downloadTextFile(attachment) {
         : Buffer.from(res.data);
 
       return buf.toString("utf8").replace(/^\uFEFF/, "");
-    } catch (e) {
-      lastErr = e;
+    } catch (error) {
+      lastErr = error;
     }
   }
 
@@ -237,12 +325,18 @@ client.on("interactionCreate", async interaction => {
   });
 });
 
+// COMMAND HANDLER
 client.on("messageCreate", async message => {
   if (message.author.bot) return;
   if (!message.content.startsWith(PREFIX)) return;
+
   if (ALLOWED_GUILD && message.guildId !== ALLOWED_GUILD) return;
 
-  const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
+  const args = message.content
+    .slice(PREFIX.length)
+    .trim()
+    .split(/\s+/);
+
   const command = args.shift()?.toLowerCase();
 
   // !STOP
@@ -252,7 +346,9 @@ client.on("messageCreate", async message => {
       return message.reply("🛑 Sinyal stop diterima!");
     }
 
-    return message.reply("❌ Lu nggak sedang menjalankan proses `!bulk`.");
+    return message.reply(
+      "❌ Lu nggak sedang menjalankan proses `!bulk`."
+    );
   }
 
   // COOLDOWN
@@ -280,7 +376,9 @@ client.on("messageCreate", async message => {
     );
   }
 
+  // =====================================
   // !CEK
+  // =====================================
   if (command === "cek") {
     const username = args[0];
 
@@ -312,14 +410,13 @@ client.on("messageCreate", async message => {
         });
       }
 
-      const formattedDate = new Date(user.created).toLocaleDateString(
-        "id-ID",
-        {
-          day: "numeric",
-          month: "long",
-          year: "numeric"
-        }
-      );
+      const formattedDate = user.created
+        ? new Date(user.created).toLocaleDateString("id-ID", {
+            day: "numeric",
+            month: "long",
+            year: "numeric"
+          })
+        : "N/A";
 
       const embed = new EmbedBuilder()
         .setColor(0x5865f2)
@@ -331,19 +428,100 @@ client.on("messageCreate", async message => {
           `**[${user.displayName}](https://www.roblox.com/users/${user.userId}/profile)**\n🔒 **USERNAME TAKEN**`
         )
         .addFields(
-          { name: "Username", value: user.username, inline: true },
-          { name: "User ID", value: String(user.userId), inline: true },
-          { name: "Account Created", value: formattedDate, inline: true },
-          { name: "👥 Followers", value: formatNumber(user.followers), inline: true },
-          { name: "➡️ Following", value: formatNumber(user.following), inline: true },
-          { name: "🤝 Friends", value: formatNumber(user.friends), inline: true }
-        )
+          {
+            name: "Username",
+            value: user.username || "N/A",
+            inline: true
+          },
+          {
+            name: "User ID",
+            value: String(user.userId),
+            inline: true
+          },
+          {
+            name: "Account Created",
+            value: formattedDate,
+            inline: true
+          },
+          {
+            name: "👥 Followers",
+            value: formatNumber(user.followers),
+            inline: true
+          },
+          {
+            name: "➡️ Following",
+            value: formatNumber(user.following),
+            inline: true
+          },
+          {
+            name: "🤝 Friends",
+            value: formatNumber(user.friends),
+            inline: true
+          }
+        );
+
+      // DAFTAR ITEM AVATAR
+      const items = user.wearingItems || [];
+
+      if (items.length > 0) {
+        const itemList = items.slice(0, 12).map(item => {
+          const safeName = String(item.name)
+            .replace(/[\r\n]/g, " ")
+            .slice(0, 70);
+
+          return `• **${safeName}** — ${item.status}\n[Catalog](https://www.roblox.com/catalog/${item.id})`;
+        });
+
+        embed.addFields({
+          name: `👕 CURRENT AVATAR ITEMS (${items.length})`,
+          value: itemList.join("\n").slice(0, 1024)
+        });
+
+        const knownPrices = items
+          .filter(item => typeof item.price === "number")
+          .map(item => item.price);
+
+        if (knownPrices.length > 0) {
+          const total = knownPrices.reduce(
+            (sum, price) => sum + price,
+            0
+          );
+
+          embed.addFields({
+            name: "💰 Total Harga yang Berhasil Dibaca",
+            value:
+              `**R$ ${formatNumber(total)}**\n` +
+              `Dari ${knownPrices.length} item yang memiliki data harga.`
+          });
+        } else {
+          embed.addFields({
+            name: "💰 Total Harga",
+            value: "Data harga item belum tersedia."
+          });
+        }
+
+        embed.addFields({
+          name: "ℹ️ Catatan",
+          value:
+            "Harga hanya berdasarkan data katalog yang berhasil dibaca. " +
+            "Bukan estimasi nilai jual akun atau harga resale Limited."
+        });
+      } else {
+        embed.addFields({
+          name: "👕 CURRENT AVATAR ITEMS",
+          value: "Item avatar tidak berhasil diambil atau tidak tersedia."
+        });
+      }
+
+      embed
         .setFooter({
           text: `Roblox User ID: ${user.userId}`
         })
         .setTimestamp();
 
-      if (user.avatar) embed.setImage(user.avatar);
+      if (user.avatar) {
+        embed.setImage(user.avatar);
+      }
 
       await loading.edit({
         content: "",
@@ -359,7 +537,9 @@ client.on("messageCreate", async message => {
     }
   }
 
+  // =====================================
   // !BULK
+  // =====================================
   if (command === "bulk") {
     if (activeJobs.has(message.author.id)) {
       return message.reply(
@@ -398,25 +578,27 @@ client.on("messageCreate", async message => {
 
       const textContent = await downloadTextFile(attachment);
 
-      // Ambil username saja, bukan password/cookie/IP.
-      // Gunakan file yang hanya berisi username publik.
+      // Hanya username publik, bukan password/cookie/IP.
       let usernames = textContent
         .split(/\r?\n/)
         .map(line => line.trim())
         .filter(Boolean);
 
-      // Jangan proses baris yang mengandung data kredensial.
+      // Tolak baris yang mengandung data kredensial.
       if (usernames.some(line => line.includes(":"))) {
         activeJobs.delete(message.author.id);
 
         return loading.edit({
           content:
-            "❌ File ditolak. Gunakan daftar username publik saja, satu username per baris; jangan sertakan password, cookie, atau IP.",
+            "❌ File ditolak. Gunakan daftar username publik saja, " +
+            "satu username per baris; jangan sertakan password, cookie, atau IP.",
           components: []
         });
       }
 
-      usernames = [...new Set(usernames.map(u => u.toLowerCase()))];
+      usernames = [
+        ...new Set(usernames.map(username => username.toLowerCase()))
+      ];
 
       if (usernames.length === 0) {
         activeJobs.delete(message.author.id);
@@ -442,7 +624,7 @@ client.on("messageCreate", async message => {
         targetChannel = await client.channels.fetch(
           TARGET_CHANNEL_ID
         );
-      } catch (err) {
+      } catch {
         activeJobs.delete(message.author.id);
 
         return loading.edit({
@@ -453,8 +635,11 @@ client.on("messageCreate", async message => {
         });
       }
 
-      if (!targetChannel || !targetChannel.isTextBased() ||
-          !targetChannel.guild) {
+      if (
+        !targetChannel ||
+        !targetChannel.isTextBased() ||
+        !targetChannel.guild
+      ) {
         activeJobs.delete(message.author.id);
 
         return loading.edit({
@@ -515,7 +700,9 @@ client.on("messageCreate", async message => {
               })
               .setTimestamp();
 
-            if (user.avatar) embed.setImage(user.avatar);
+            if (user.avatar) {
+              embed.setImage(user.avatar);
+            }
 
             await targetChannel.send({
               embeds: [embed]
@@ -523,7 +710,7 @@ client.on("messageCreate", async message => {
 
             sent++;
 
-            await new Promise(r => setTimeout(r, 700));
+            await new Promise(resolve => setTimeout(resolve, 700));
           }
 
         } catch (err) {
@@ -531,9 +718,9 @@ client.on("messageCreate", async message => {
             const retryAfter =
               err.response.headers?.["retry-after"] || 3;
 
-            await new Promise(r =>
+            await new Promise(resolve =>
               setTimeout(
-                r,
+                resolve,
                 Number(retryAfter) * 1000 + 500
               )
             );
@@ -580,16 +767,19 @@ client.on("messageCreate", async message => {
       console.error("BULK ERROR:", error);
 
       await loading.edit({
-        content: `❌ Gagal memproses file.\n\`${error.message}\``,
+        content:
+          `❌ Gagal memproses file.\n\`${error.message}\``,
         components: []
       }).catch(() => {});
     }
   }
 });
 
+// CEK TOKEN
 if (!TOKEN) {
   console.error("TOKEN belum diatur!");
   process.exit(1);
 }
 
+// LOGIN BOT
 client.login(TOKEN);
