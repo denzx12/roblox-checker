@@ -102,8 +102,7 @@ async function fetchAvatar(userId, retries = 6) {
   return null;
 }
 
-// Satu fungsi buat nentuin harga + status dari satu objek item hasil catalog API.
-// Dipisah biar logicnya konsisten antara batch endpoint dan fallback.
+// NENTUIN HARGA + STATUS DARI SATU OBJEK ITEM CATALOG
 function resolveItemPriceStatus(data) {
   const price =
     typeof data.lowestPrice === "number" && data.lowestPrice > 0
@@ -117,123 +116,144 @@ function resolveItemPriceStatus(data) {
             ? 0
             : null;
 
-  let status = "Harga tidak tersedia";
+  const priceStatus = String(data.priceStatus || "");
 
-  if (data.priceStatus === "Free" || price === 0) {
+  let status = "Tidak di Katalog / Default";
+
+  if (priceStatus === "Free" || price === 0) {
     status = "FREE";
   } else if (price !== null) {
     status = `R$ ${formatNumber(price)}`;
-  } else if (data.priceStatus === "OffSale") {
+  } else if (
+    data.isOffSale === true ||
+    priceStatus === "Off Sale" ||
+    priceStatus === "OffSale"
+  ) {
     status = "OFF SALE";
-  } else if (data.priceStatus === "NoResellers") {
+  } else if (
+    priceStatus === "No Resellers" ||
+    priceStatus === "NoResellers"
+  ) {
     status = "NO RESELLERS";
   } else if (
     Array.isArray(data.itemRestrictions) &&
-    data.itemRestrictions.includes("Limited") &&
-    !data.priceStatus
+    data.itemRestrictions.includes("Limited")
   ) {
-    // Limited tanpa priceStatus dan tanpa harga yang kebaca = kemungkinan besar nggak ada reseller aktif
     status = "NO RESELLERS";
   }
 
   return { price, status };
 }
 
-// AMBIL ITEM YANG SEDANG DIPAKAI AVATAR — pakai endpoint BATCH resmi Roblox
-// POST https://catalog.roblox.com/v1/catalog/items/details (max 120 item per request)
-// Ini gantiin pendekatan lama yang nembak GET /v1/catalog/items/{id}/details satu-satu,
-// yang nggak stabil dan sering gagal silent -> selalu balik "Harga tidak tersedia".
+// AMBIL ITEM YANG SEDANG DIPAKAI AVATAR (BATCH + FALLBACK)
 async function getAvatarItems(userId) {
+  let assetIds = [];
+
+  // 1) currently-wearing
   try {
     const wearingRes = await axios.get(
       `https://avatar.roblox.com/v1/users/${userId}/currently-wearing`,
       { timeout: 15000 }
     );
 
-    const assetIds = wearingRes.data.assetIds || [];
+    assetIds = wearingRes.data.assetIds || [];
+  } catch {}
 
-    if (!assetIds.length) return [];
+  // 2) Fallback v4 kalau kosong
+  if (!assetIds.length) {
+    try {
+      const v4Res = await axios.get(
+        `https://avatar.roblox.com/v4/avatar/users/${userId}`,
+        {
+          params: { selectionTypes: "Avatar" },
+          timeout: 15000
+        }
+      );
 
-    const batches = chunkArray(assetIds, 100);
-    const detailMap = new Map();
+      const assets =
+        v4Res.data?.avatarModel?.assets ||
+        v4Res.data?.assets ||
+        [];
 
-    for (const batch of batches) {
-      try {
-        const res = await axios.post(
-          "https://catalog.roblox.com/v1/catalog/items/details",
-          {
-            items: batch.map(id => ({ itemType: "Asset", id }))
-          },
-          { timeout: 15000 }
+      assetIds = assets.map(a => a.id).filter(Boolean);
+    } catch (err) {
+      console.warn("[AVATAR ITEMS] v4 fallback gagal:", err.message);
+    }
+  }
+
+  if (!assetIds.length) return [];
+
+  const batches = chunkArray(assetIds, 100);
+  const detailMap = new Map();
+
+  for (const batch of batches) {
+    try {
+      const res = await axios.post(
+        "https://catalog.roblox.com/v1/catalog/items/details",
+        {
+          items: batch.map(id => ({ itemType: "Asset", id }))
+        },
+        { timeout: 15000 }
+      );
+
+      for (const item of res.data.data || []) {
+        detailMap.set(item.id, item);
+      }
+    } catch (error) {
+      if (error.response?.status === 429) {
+        const retryAfter = Number(
+          error.response.headers?.["retry-after"] || 2
+        );
+        await new Promise(resolve =>
+          setTimeout(resolve, retryAfter * 1000 + 300)
         );
 
-        for (const item of res.data.data || []) {
-          detailMap.set(item.id, item);
-        }
-      } catch (error) {
-        if (error.response?.status === 429) {
-          const retryAfter = Number(
-            error.response.headers?.["retry-after"] || 2
-          );
-          await new Promise(resolve =>
-            setTimeout(resolve, retryAfter * 1000 + 300)
+        try {
+          const retryRes = await axios.post(
+            "https://catalog.roblox.com/v1/catalog/items/details",
+            { items: batch.map(id => ({ itemType: "Asset", id })) },
+            { timeout: 15000 }
           );
 
-          try {
-            const retryRes = await axios.post(
-              "https://catalog.roblox.com/v1/catalog/items/details",
-              { items: batch.map(id => ({ itemType: "Asset", id })) },
-              { timeout: 15000 }
-            );
-
-            for (const item of retryRes.data.data || []) {
-              detailMap.set(item.id, item);
-            }
-          } catch (retryError) {
-            console.warn(
-              "[AVATAR ITEMS] Batch retry gagal:",
-              retryError.message
-            );
+          for (const item of retryRes.data.data || []) {
+            detailMap.set(item.id, item);
           }
-        } else {
+        } catch (retryError) {
           console.warn(
-            "[AVATAR ITEMS] Batch gagal:",
-            error.message
+            "[AVATAR ITEMS] Batch retry gagal:",
+            retryError.message
           );
         }
+      } else {
+        console.warn(
+          "[AVATAR ITEMS] Batch gagal:",
+          error.message
+        );
       }
     }
+  }
 
-    // Susun ulang sesuai urutan assetIds asli (yang lagi dipakai di avatar)
-    return assetIds.map(id => {
-      const data = detailMap.get(id);
+  return assetIds.map(id => {
+    const data = detailMap.get(id);
 
-      if (!data) {
-        return {
-          id,
-          name: `Item ${id}`,
-          price: null,
-          status: "Harga tidak tersedia"
-        };
-      }
-
-      const { price, status } = resolveItemPriceStatus(data);
-
+    if (!data) {
       return {
         id,
-        name: data.name || `Item ${id}`,
-        price,
-        status
+        name: `Item ${id}`,
+        price: null,
+        status: "Tidak di Katalog / Default"
       };
-    });
-  } catch (error) {
-    console.warn(
-      "[AVATAR ITEMS] Gagal mengambil item:",
-      error.message
-    );
+    }
 
-    return [];
-  }
+    const { price, status } = resolveItemPriceStatus(data);
+
+    return {
+      id,
+      name: data.name || `Item ${id}`,
+      price,
+      status
+    };
+  });
 }
 
 // VERSI LENGKAP UNTUK !CEK
@@ -531,21 +551,42 @@ client.on("messageCreate", async message => {
           }
         );
 
-      // DAFTAR ITEM AVATAR
+      // DAFTAR ITEM AVATAR (RAPI + AMAN 1024 KARAKTER)
       const items = user.wearingItems || [];
 
       if (items.length > 0) {
-        const itemList = items.slice(0, 12).map(item => {
-          const safeName = String(item.name)
-            .replace(/[\r\n]/g, " ")
-            .slice(0, 70);
+        const lines = items.map((item, idx) => {
+          const safeName = String(item.name || `Item ${item.id}`)
+            .replace(/[\r\n]+/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 55);
 
-          return `• **${safeName}** — ${item.status}\n[Catalog](https://www.roblox.com/catalog/${item.id})`;
+          const statusText =
+            item.status === "Tidak di Katalog / Default"
+              ? "`Default / Non-Katalog`"
+              : `\`${item.status}\``;
+
+          return `${idx + 1}. **${safeName}** — ${statusText}\n<https://www.roblox.com/catalog/${item.id}>`;
         });
+
+        let itemField = "";
+        let shown = 0;
+
+        for (const line of lines) {
+          if ((itemField + line + "\n").length > 980) break;
+          itemField += line + "\n";
+          shown++;
+        }
+
+        if (shown < items.length) {
+          itemField += `\n… dan **${items.length - shown}** item lainnya.`;
+        }
 
         embed.addFields({
           name: `👕 CURRENT AVATAR ITEMS (${items.length})`,
-          value: itemList.join("\n").slice(0, 1024)
+          value: itemField.trim(),
+          inline: false
         });
 
         const knownPrices = items
@@ -559,28 +600,31 @@ client.on("messageCreate", async message => {
           );
 
           embed.addFields({
-            name: "💰 Total Harga yang Berhasil Dibaca",
+            name: "💰 Total Harga Kostum",
             value:
               `**R$ ${formatNumber(total)}**\n` +
-              `Dari ${knownPrices.length} item yang memiliki data harga.`
+              `Dihitung dari ${knownPrices.length}/${items.length} item yang harganya terbaca.`,
+            inline: false
           });
         } else {
           embed.addFields({
-            name: "💰 Total Harga",
-            value: "Data harga item belum tersedia."
+            name: "💰 Total Harga Kostum",
+            value: "Tidak ada item yang harganya berhasil dibaca.",
+            inline: false
           });
         }
 
         embed.addFields({
           name: "ℹ️ Catatan",
           value:
-            "Harga hanya berdasarkan data katalog yang berhasil dibaca. " +
-            "Bukan estimasi nilai jual akun atau harga resale Limited."
+            "Harga berdasarkan data katalog Roblox. Item default / off sale / no resellers tidak dihitung sebagai harga jual.",
+          inline: false
         });
       } else {
         embed.addFields({
           name: "👕 CURRENT AVATAR ITEMS",
-          value: "Item avatar tidak berhasil diambil atau tidak tersedia."
+          value: "Item avatar tidak berhasil diambil atau tidak tersedia.",
+          inline: false
         });
       }
 
@@ -649,13 +693,11 @@ client.on("messageCreate", async message => {
 
       const textContent = await downloadTextFile(attachment);
 
-      // Hanya username publik, bukan password/cookie/IP.
       let usernames = textContent
         .split(/\r?\n/)
         .map(line => line.trim())
         .filter(Boolean);
 
-      // Tolak baris yang mengandung data kredensial.
       if (usernames.some(line => line.includes(":"))) {
         activeJobs.delete(message.author.id);
 
@@ -688,7 +730,6 @@ client.on("messageCreate", async message => {
         );
       }
 
-      // AMBIL CHANNEL TUJUAN
       let targetChannel;
 
       try {
