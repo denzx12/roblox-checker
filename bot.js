@@ -93,84 +93,102 @@ async function fetchAvatar(userId, retries = 6) {
   return null;
 }
 
-// AMBIL ITEM YANG SEDANG DIPAKAI AVATAR (FIXED)
+// AMBIL ITEM YANG SEDANG DIPAKAI AVATAR (FIXED + FALLBACK)
 async function getAvatarItems(userId) {
+  let assetIds = [];
+
+  // 1) Coba endpoint currently-wearing
   try {
     const wearingRes = await axios.get(
       `https://avatar.roblox.com/v1/users/${userId}/currently-wearing`,
       { timeout: 15000 }
     );
 
-    const assetIds = wearingRes.data.assetIds || [];
+    assetIds = wearingRes.data.assetIds || [];
+  } catch {}
 
-    if (!assetIds.length) return [];
-
-    const limitedIds = assetIds.slice(0, 20);
-
-    const results = await Promise.all(
-      limitedIds.map(async assetId => {
-        try {
-          const detail = await axios.get(
-            `https://catalog.roblox.com/v1/catalog/items/${assetId}/details`,
-            {
-              params: { itemType: "asset" },
-              timeout: 12000
-            }
-          );
-
-          const data = detail.data;
-
-          const price =
-            typeof data.lowestPrice === "number" && data.lowestPrice > 0
-              ? data.lowestPrice
-              : typeof data.price === "number"
-                ? data.price
-                : typeof data.lowestResalePrice === "number" &&
-                    data.lowestResalePrice > 0
-                  ? data.lowestResalePrice
-                  : null;
-
-          let status = "Harga tidak tersedia";
-
-          if (data.priceStatus === "Free" || price === 0) {
-            status = "FREE";
-          } else if (price !== null) {
-            status = `R$ ${formatNumber(price)}`;
-          } else if (
-            data.isOffSale === true ||
-            data.priceStatus === "OffSale"
-          ) {
-            status = "OFF SALE";
-          } else if (data.priceStatus === "NoResellers") {
-            status = "NO RESELLERS";
-          }
-
-          return {
-            id: assetId,
-            name: data.name || `Item ${assetId}`,
-            price,
-            status
-          };
-        } catch {
-          return {
-            id: assetId,
-            name: `Item ${assetId}`,
-            price: null,
-            status: "Harga tidak tersedia"
-          };
+  // 2) Fallback ke v4 dengan selectionTypes jika kosong
+  if (!assetIds.length) {
+    try {
+      const v4Res = await axios.get(
+        `https://avatar.roblox.com/v4/avatar/users/${userId}`,
+        {
+          params: { selectionTypes: "Avatar" },
+          timeout: 15000
         }
-      })
-    );
+      );
 
-    return results;
-  } catch (error) {
-    console.warn(
-      "[AVATAR ITEMS] Gagal mengambil item:",
-      error.message
-    );
+      const assets =
+        v4Res.data?.avatarModel?.assets ||
+        v4Res.data?.assets ||
+        [];
 
-    return [];
+      assetIds = assets.map(a => a.id).filter(Boolean);
+    } catch (err) {
+      console.warn("[AVATAR ITEMS] v4 fallback gagal:", err.message);
+    }
   }
+
+  if (!assetIds.length) return [];
+
+  const limitedIds = assetIds.slice(0, 20);
+
+  const results = await Promise.all(
+    limitedIds.map(async assetId => {
+      try {
+        const detail = await axios.get(
+          `https://catalog.roblox.com/v1/catalog/items/${assetId}/details`,
+          {
+            params: { itemType: "asset" },
+            timeout: 12000
+          }
+        );
+
+        const data = detail.data;
+
+        const price =
+          typeof data.lowestPrice === "number" && data.lowestPrice > 0
+            ? data.lowestPrice
+            : typeof data.price === "number"
+              ? data.price
+              : typeof data.lowestResalePrice === "number" &&
+                  data.lowestResalePrice > 0
+                ? data.lowestResalePrice
+                : null;
+
+        let status = "Harga tidak tersedia";
+
+        if (data.priceStatus === "Free" || price === 0) {
+          status = "FREE";
+        } else if (price !== null) {
+          status = `R$ ${formatNumber(price)}`;
+        } else if (
+          data.isOffSale === true ||
+          data.priceStatus === "OffSale"
+        ) {
+          status = "OFF SALE";
+        } else if (data.priceStatus === "NoResellers") {
+          status = "NO RESELLERS";
+        }
+
+        return {
+          id: assetId,
+          name: data.name || `Item ${assetId}`,
+          price,
+          status
+        };
+      } catch {
+        return {
+          id: assetId,
+          name: `Item ${assetId}`,
+          price: null,
+          status: "Harga tidak tersedia"
+        };
+      }
+    })
+  );
+
+  return results;
 }
 
 // VERSI LENGKAP UNTUK !CEK
@@ -468,21 +486,42 @@ client.on("messageCreate", async message => {
           }
         );
 
-      // DAFTAR ITEM AVATAR
+      // DAFTAR ITEM AVATAR (DIBUAT RAPI)
       const items = user.wearingItems || [];
 
       if (items.length > 0) {
-        const itemList = items.slice(0, 12).map(item => {
-          const safeName = String(item.name)
-            .replace(/[\r\n]/g, " ")
-            .slice(0, 70);
+        const lines = items.map((item, idx) => {
+          const safeName = String(item.name || `Item ${item.id}`)
+            .replace(/[\r\n]+/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 60);
 
-          return `• **${safeName}** — ${item.status}\n[Catalog](https://www.roblox.com/catalog/${item.id})`;
+          const priceText =
+            item.status === "Harga tidak tersedia"
+              ? "`N/A`"
+              : `\`${item.status}\``;
+
+          return `${idx + 1}. **${safeName}** — ${priceText}\n<https://www.roblox.com/catalog/${item.id}>`;
         });
+
+        // Pastikan muat di batas 1024 karakter field Discord
+        let itemField = "";
+        let shown = 0;
+
+        for (const line of lines) {
+          if ((itemField + line + "\n").length > 1000) break;
+          itemField += line + "\n";
+          shown++;
+        }
+
+        if (shown < items.length) {
+          itemField += `\n… dan **${items.length - shown}** item lainnya.`;
+        }
 
         embed.addFields({
           name: `👕 CURRENT AVATAR ITEMS (${items.length})`,
-          value: itemList.join("\n").slice(0, 1024)
+          value: itemField.trim()
         });
 
         const knownPrices = items
@@ -496,28 +535,32 @@ client.on("messageCreate", async message => {
           );
 
           embed.addFields({
-            name: "💰 Total Harga yang Berhasil Dibaca",
+            name: "💰 Total Harga Kostum",
             value:
               `**R$ ${formatNumber(total)}**\n` +
-              `Dari ${knownPrices.length} item yang memiliki data harga.`
+              `Dihitung dari ${knownPrices.length}/${items.length} item yang harga katalognya terbaca.`,
+            inline: false
           });
         } else {
           embed.addFields({
-            name: "💰 Total Harga",
-            value: "Data harga item belum tersedia."
+            name: "💰 Total Harga Kostum",
+            value: "Data harga item belum tersedia.",
+            inline: false
           });
         }
 
         embed.addFields({
           name: "ℹ️ Catatan",
           value:
-            "Harga hanya berdasarkan data katalog yang berhasil dibaca. " +
-            "Bukan estimasi nilai jual akun atau harga resale Limited."
+            "Harga berdasarkan data katalog yang berhasil dibaca. " +
+            "Bukan estimasi nilai jual akun atau harga resale Limited.",
+          inline: false
         });
       } else {
         embed.addFields({
           name: "👕 CURRENT AVATAR ITEMS",
-          value: "Item avatar tidak berhasil diambil atau tidak tersedia."
+          value: "Item avatar tidak berhasil diambil atau tidak tersedia.",
+          inline: false
         });
       }
 
