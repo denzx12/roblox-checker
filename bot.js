@@ -1,4 +1,3 @@
-
 const {
   Client,
   GatewayIntentBits,
@@ -94,24 +93,27 @@ async function fetchAvatar(userId, retries = 6) {
   return null;
 }
 
-// AMBIL ITEM YANG SEDANG DIPAKAI AVATAR
+// AMBIL ITEM YANG SEDANG DIPAKAI AVATAR (DIPERBAIKI)
 async function getAvatarItems(userId) {
   try {
-    const response = await axios.get(
-      `https://avatar.roblox.com/v4/avatar/users/${userId}`,
+    // Endpoint yang lebih stabil untuk item yang sedang dipakai
+    const wearingRes = await axios.get(
+      `https://avatar.roblox.com/v1/users/${userId}/currently-wearing`,
       { timeout: 15000 }
     );
 
-    const assets = response.data.assets || [];
+    const assetIds = wearingRes.data.assetIds || [];
+
+    if (!assetIds.length) return [];
 
     // Batasi jumlah item agar request tidak berlebihan
-    const limitedAssets = assets.slice(0, 20);
+    const limitedIds = assetIds.slice(0, 20);
 
     const results = await Promise.all(
-      limitedAssets.map(async asset => {
+      limitedIds.map(async assetId => {
         try {
           const detail = await axios.get(
-            `https://catalog.roblox.com/v1/catalog/items/${asset.id}/details`,
+            `https://catalog.roblox.com/v1/catalog/items/${assetId}/details`,
             { timeout: 12000 }
           );
 
@@ -137,15 +139,15 @@ async function getAvatarItems(userId) {
           }
 
           return {
-            id: asset.id,
-            name: data.name || asset.name || `Item ${asset.id}`,
+            id: assetId,
+            name: data.name || `Item ${assetId}`,
             price,
             status
           };
         } catch {
           return {
-            id: asset.id,
-            name: asset.name || `Item ${asset.id}`,
+            id: assetId,
+            name: `Item ${assetId}`,
             price: null,
             status: "Harga tidak tersedia"
           };
@@ -230,7 +232,6 @@ async function checkRobloxFull(username) {
 }
 
 // VERSI RINGKAS UNTUK !BULK
-// Tetap hanya mengambil username dan avatar.
 async function checkRobloxAvatarOnly(username) {
   const lookup = await axios.post(
     "https://users.roblox.com/v1/usernames/users",
